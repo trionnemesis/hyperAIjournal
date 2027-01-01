@@ -26,7 +26,7 @@ function Disconnect-Daybook {
     if ($script:proc -and !$script:proc.HasExited) { $script:proc.Kill() }
 }
 [xml]$x=@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="拾日 1.0.0｜Live 1.2 本機安全輸入" WindowStartupLocation="CenterScreen" Width="540" SizeToContent="Height" ResizeMode="NoResize" Topmost="True" Background="#F8F7F0" FontFamily="Microsoft JhengHei UI">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="拾日 1.1.0｜Live 1.2 本機安全輸入" WindowStartupLocation="CenterScreen" Width="540" SizeToContent="Height" ResizeMode="NoResize" Topmost="True" Background="#F8F7F0" FontFamily="Microsoft JhengHei UI">
  <StackPanel Margin="30">
   <TextBlock Text="拾日    /    LIVE 1.2" FontWeight="Bold" FontSize="14" Foreground="#236D5C"/>
   <TextBlock Name="TitleLine" Margin="0,14,0,12" FontWeight="Bold" FontSize="24" Foreground="#173D35" Text="輸入現有的 OpenAI API Key"/>
@@ -52,7 +52,7 @@ $exitBtn=$dialog.FindName('Close')
 if($FixedDecisions){
     $server=Join-Path $root 'gateway\check-decisions.mjs'
     $stateFile=Join-Path $root '.local\decision-status.txt'
-    $dialog.Title='拾日 1.0.0｜Decisions 本機安全輸入'
+    $dialog.Title='拾日 1.1.0｜Decisions 本機安全輸入'
     $message.Text='僅送出最多 12 個固定虛構問題，依用量計費。不連手機，不啟動 Live。'
     $connect.Content='執行分類驗證'
 }

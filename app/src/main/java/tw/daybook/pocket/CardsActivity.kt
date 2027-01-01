@@ -22,7 +22,7 @@ internal class CardsActivity:PrivatePage(){
                 val store=CardStore(applicationContext,folder.toString())
                 val state=withContext(Dispatchers.IO){store.read()}
                 if(folder!=vault.tree)throw Vault.Changed()
-                info.text="已確認 ${state.rows.size} / 500 筆　·　排除 ${state.hidden.size} 篇日記"
+                info.text=getString(R.string.card_totals,state.rows.size,state.hidden.size)
                 page.add(button("新增長期記憶"){editCard{refresh()}},top=12)
                 page.add(secondary("加密備份與還原"){
                     returning=true

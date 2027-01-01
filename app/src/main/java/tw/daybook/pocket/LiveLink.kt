@@ -14,34 +14,56 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 
-/** Fixed loopback destination, reached by adb reverse. SDP and explicitly approved classification text only. */
+/** Either a fixed HTTPS deployment or the existing ADB loopback. No retry or implicit fallback. */
 internal object Gateway {
     private const val BASE = "http://127.0.0.1:47521/"
-    fun exchange(code:String,sdp:String):JSONObject {
+    fun register(pin:String) {
+        require(DeviceIdentity.available && Regex("[0-9]{12}").matches(pin))
+        val body=JSONObject().put("pin",pin).put("publicKey",DeviceIdentity.publicKey())
+        check(post("pair",null,null,body,true).getBoolean("registered"))
+    }
+    suspend fun exchange(code:String,sdp:String):JSONObject {
+        if(code==DeviceIdentity.PRIVATE){
+            val proof=DeviceIdentity.sign(sdp)
+            currentCoroutineContext().ensureActive()
+            val grant=post("grant",null,null,JSONObject().put("time",proof.time)
+                .put("nonce",proof.nonce).put("digest",proof.digest).put("signature",proof.signature),true)
+            val token=grant.getString("token")
+            require(token.matches(Regex("[a-f0-9]{48}")) && grant.getInt("expiresIn")==45)
+            currentCoroutineContext().ensureActive()
+            return post("session","Authorization","Bearer $token",JSONObject().put("sdp",sdp),true).also {
+                val answer=it.getString("sdp")
+                require(answer.startsWith("v=0") && answer.length<=65536)
+                require(it.getString("ticket").matches(Regex("[a-f0-9]{48}")))
+            }
+        }
         require(Regex("[0-9]{8}").matches(code) && sdp.length <= 65536)
         return post("session","X-Daybook-Pair",code,JSONObject().put("sdp",sdp)).also {
             val answer=it.getString("sdp")
             require(answer.startsWith("v=0") && answer.length<=65536)
         }
     }
-    fun decide(ticket:String,turn:Int,text:String):String {
+    fun decide(ticket:String,turn:Int,text:String,remote:Boolean):String {
         require(ticket.matches(Regex("[a-f0-9]{48}")) && text.length in 1..240)
-        return post("decision","X-Daybook-Ticket",ticket,JSONObject().put("turn",turn).put("text",text)).getString("intent")
+        val answer=post("decision",if(remote)"Authorization" else "X-Daybook-Ticket",
+            if(remote)"Bearer $ticket" else ticket,JSONObject().put("turn",turn).put("text",text),remote)
+        return answer.getString("intent").takeIf{it in setOf("draft","listen","clarify","recall","none")} ?: "clarify"
     }
-    private fun post(path:String,header:String,code:String,data:JSONObject):JSONObject {
+    private fun post(path:String,header:String?,code:String?,data:JSONObject,remote:Boolean=false):JSONObject {
+        val root=if(remote){require(DeviceIdentity.available);DeviceIdentity.origin+"/"}else BASE
         val bytes=data.toString().toByteArray()
-        val request = URL(BASE+path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        val request = URL(root+path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
         try {
             request.requestMethod = "POST"
             request.instanceFollowRedirects = false
-            request.connectTimeout = 3000
+            request.connectTimeout = if(remote)6500 else 3000
             request.readTimeout = 18000
             request.useCaches = false
             request.doOutput = true
             request.setFixedLengthStreamingMode(bytes.size)
             request.setRequestProperty("Content-Type", "application/json")
-            request.setRequestProperty(header,code)
-            if(path=="session")request.setRequestProperty("X-Daybook-Hybrid","1")
+            if(header!=null)request.setRequestProperty(header,requireNotNull(code))
+            if(!remote && path=="session")request.setRequestProperty("X-Daybook-Hybrid","1")
             request.outputStream.use { it.write(bytes) }
             val status = request.responseCode
             if (status != (if(path=="session")201 else 200)) throw GatewayFailure(status)
@@ -89,7 +111,7 @@ internal class LiveLink(
         check(active && !done && !finishing)
         val key=ticket
         val n=++turn
-        return withContext(Dispatchers.IO){Gateway.decide(key,n,text)}
+        return withContext(Dispatchers.IO){Gateway.decide(key,n,text,code==DeviceIdentity.PRIVATE)}
     }
     private val origin = "https://appassets.androidplatform.net".toUri()
     private val hardStop = Runnable { finish("timeout",false) }
@@ -161,7 +183,7 @@ internal class LiveLink(
                             send(JSONObject().put("kind","answer").put("sdp",answer.getString("sdp")))
                         }
                     } catch (e: GatewayFailure) {
-                        finish(when (e.status) { 403 -> "pair"; 502 -> "service"; else -> "gateway" }, false)
+                        finish(when (e.status) { 403 -> "pair"; 429 -> "quota"; 502 -> "service"; 503 -> "setup"; else -> "gateway" }, false)
                     } catch (_: Exception) { finish("gateway", false) }
                 }
             }
@@ -191,6 +213,7 @@ internal class LiveLink(
     private fun finish(reason: String, confirmed: Boolean) {
         if (done) return
         done = true
+        ticket=""
         scope.cancel()
         main.removeCallbacksAndMessages(null)
         runCatching { port?.close() }

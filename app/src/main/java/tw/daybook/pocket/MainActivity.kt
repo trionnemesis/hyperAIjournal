@@ -30,6 +30,7 @@ class MainActivity : BookActivity() {
     private var adaptiveJob:Job?=null
     @Volatile private var adaptiveModel:LocalModel?=null
     private fun stopAgent(){
+        stopReview()
         adaptiveJob?.cancel()
         adaptiveModel?.cancel()
     }
@@ -41,7 +42,16 @@ class MainActivity : BookActivity() {
     private var text = ""
     private var notice = ""
     private var elapsed = 0L
-    private var liveTab = false
+    private var space=Space.WRITE
+    private val liveTab get()=space==Space.CHAT
+    private var enrolling:Job?=null
+    private var reviewJob:Job?=null
+    private var reviewRunner:PersonalRunner?=null
+    private fun stopReview(){
+        reviewJob?.cancel()
+        reviewRunner?.cancel()
+        reviewRunner=null
+    }
     private var errorNote = ""
     private var saving = false
     private var started = false
@@ -54,7 +64,7 @@ class MainActivity : BookActivity() {
     private var returningFromReview=false
     private val requestLocalMic=registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if(micRequest.takeLocal()) {
-            if(granted && started && screen==Screen.HOME && !liveTab) record()
+            if(granted && started && screen==Screen.HOME && PocketAgent.canRecord(space)) record()
             else toast("沒有啟用口述，仍可用文字寫日記。")
         }
     }
@@ -115,106 +125,248 @@ class MainActivity : BookActivity() {
         }
     }
     private fun home() {
-        begin(Screen.HOME, text.isNotBlank() || liveTab)
-        val date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("M 月 d 日    EEEE",Locale.TAIWAN))
-        banner(if(liveTab) "今天，想聊些什麼？" else "今天，想記住什麼？",date)
+        begin(Screen.HOME, text.isNotBlank() || space!=Space.WRITE)
+        val date=LocalDateTime.now().format(DateTimeFormatter.ofPattern("M 月 d 日    EEEE",Locale.TAIWAN))
+        banner(space.headline,date)
         val stack=body()
-        val tabs=LinearLayout(this).apply {
-            background=box(Color.rgb(232,235,225),18); setPadding(dp(4),dp(4),dp(4),dp(4))
-            fun tab(title:String,selected:Boolean,action:()->Unit) =
-                button(title,if(selected) white else Color.TRANSPARENT,if(selected) teal else muted,action)
-            add(tab("本機日記",!liveTab){ if(liveTab) {liveTab=false; home()} },48,weight=1f)
-            add(tab("Live 對話",liveTab){ if(!liveTab) {liveTab=true; home()} },48,weight=1f)
-        }
-        stack.add(tabs,top=18)
-        if(notice.isNotBlank()) stack.add(label(notice,14,clay),top=12)
-        val ready=LocalModel.path(this).length()==LocalModel.SIZE
-        if (!ready) {
-            stack.add(secondary("先匯入 Gemma 4 E2B") { selectModel() }, top=14)
-            stack.add(label("整理功能需要本機模型。請在設定查看版本。",13,muted),top=6)
-        }
-        if (liveTab) {
-            val pairCard=card()
-            pairCard.add(label("連上你的電腦",17,dark,true))
-            pairCard.add(label("接上 USB，開啟電腦的 Live-Input.cmd。金鑰只在電腦輸入，這裡填配對碼。",14,muted),top=7)
-            val pair=field("","8 位數配對碼",1){}.apply {
-                inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                isSingleLine=true; filters=arrayOf(InputFilter.LengthFilter(8)); textSize=20f
-                background=box(paper,12); setPadding(dp(14),dp(10),dp(14),dp(10))
-                contentDescription="一次性配對碼"
-            }
-            pairCard.add(pair,top=12)
-            stack.add(pairCard,top=16)
-            stack.add(button("開始語音對話") {
-                val code=pair.text.toString()
-                if (!ready) toast("請先設定地端模型。")
-                else if(!code.matches(Regex("[0-9]{8}"))) toast("請輸入電腦顯示的 8 位配對碼。")
-                else askLive(code)
-            },56,top=14)
-            stack.add(label("本模式會將原音送到 OpenAI，依實際用量計費。每次最多 5 分鐘。結束後由手機整理。",14,muted),top=12)
-            stack.add(card().apply{
-                add(label("你決定要說多少",16,teal,true))
-                add(label("聊到熟悉的主題，手機會提示相關記憶的數量。暫停送音後可查看內容，只有你選的那一筆會分享。",14,muted),top=8)
-            },top=18)
-            stack.add(link("管理可分享的記憶"){openMemory(false,cards=true)},top=8)
-            return
-        } else {
-            val note=card()
-            val count=label("${text.length} / 6000",12,muted)
-            val edit=field(text,"寫下今天的一幕，或用口述留下來…",3) { value ->
-                text=value; count.text=getString(R.string.input_count,value.length)
-                if(value.isBlank()) spoken=false
-                if (value.isNotBlank()) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-            edit.contentDescription="日記原文"
-            note.add(edit)
-            val bottom=LinearLayout(this).apply {
-                gravity=Gravity.CENTER_VERTICAL
-                addView(iconButton("離線口述", R.drawable.ic_mic) { askDictation() },Row(dp(132),dp(48)))
-                add(count.apply { gravity=Gravity.END },weight=1f,gap=6)
-            }
-            note.add(bottom,top=10)
-            stack.add(note,top=14)
-            stack.add(button("整理成日記  →") {
-                if (text.isBlank()) { edit.requestFocus(); toast("先寫下一句話，或試用下方範例。") }
-                else if(text.length>6000) toast("這一版每篇最多 6000 字，請先分段。")
-                else summarize(Entry(LocalDateTime.now(),if(spoken) Origin.DICTATION else Origin.TEXT,text))
-            },56,top=14)
-            stack.add(label("口述每段 25 秒，可接續。聲音留在手機，不存錄音。",12,muted).apply { gravity=Gravity.CENTER },top=8)
-        }
-        fun tile(title:String,icon:Int,action:()->Unit)=secondary(title,action).apply {
-            setCompoundDrawablesRelativeWithIntrinsicBounds(0,icon,0,0)
-            setPadding(dp(2),dp(9),dp(2),dp(9))
-            compoundDrawablePadding=dp(6)
-            minHeight=dp(68)
-            textSize=14f
-        }
-        if(vault.tree==null)stack.add(secondary("連接 Obsidian 日記資料夾"){chooseTree()},top=14)
         stack.add(LinearLayout(this).apply {
-            add(tile("問日記",R.drawable.ic_chat){openMemory(false,chat=true)},weight=1f)
-            add(tile("長期記憶",R.drawable.ic_find){openMemory(false,cards=true)},weight=1f,gap=8)
-            add(tile("跨日回顧",R.drawable.ic_reflect){openMemory(false,personal=true)},weight=1f,gap=8)
-        },top=14)
-        val more=Column().apply{isGone=true}
-        val toggle=link("更多探索與反思  ＋"){}
-        toggle.setOnClickListener{
-            more.isGone=!more.isGone
-            toggle.text=if(more.isGone)"更多探索與反思  ＋" else "收起探索與反思  －"
-            if(!more.isGone)scroll.post{scroll.smoothScrollBy(0,dp(170))}
+            background=box(Color.rgb(232,235,225),20)
+            setPadding(dp(4),dp(4),dp(4),dp(4))
+            for(item in Space.entries){
+                val active=item==space
+                val tab=button(item.title,if(active)teal else Color.TRANSPARENT,if(active)white else muted){
+                    if(item!=space){
+                        notice=""
+                        space=item
+                        home()
+                    }
+                }.apply {
+                    isSelected=active
+                    setPadding(dp(2),dp(6),dp(2),dp(6))
+                    minHeight=dp(48)
+                }
+                add(tab,weight=1f)
+            }
+        },top=15)
+        if(notice.isNotBlank())stack.add(label(notice,14,clay),top=12)
+        val ready=LocalModel.path(this).length()==LocalModel.SIZE
+        if(!ready && space!=Space.REVIEW){
+            stack.add(secondary("設定手機上的整理助手"){selectModel()},top=14)
+            stack.add(label("匯入 Gemma 4 後，就能離線整理。也可以先寫字。",13,muted),top=6)
         }
-        stack.add(toggle,top=8)
+        when(space){
+            Space.WRITE->{
+                val note=card()
+                val count=label(getString(R.string.input_count,text.length),12,muted)
+                val edit=field(text,"今天有哪個片刻，讓你想多停一下？",4){ value->
+                    text=value
+                    count.text=getString(R.string.input_count,value.length)
+                    if(value.isBlank())spoken=false
+                    if(value.isNotBlank())window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                edit.contentDescription="日記原文"
+                note.add(edit)
+                note.add(View(this).apply{setBackgroundColor(border)},1,top=8)
+                note.add(LinearLayout(this).apply{
+                    gravity=Gravity.CENTER_VERTICAL
+                    addView(iconButton("用說的",R.drawable.ic_mic){askDictation()},Row(dp(126),dp(48)))
+                    add(count.apply{gravity=Gravity.END},weight=1f,gap=6)
+                },top=12)
+                stack.add(note,top=16)
+                stack.add(button("幫我整理成日記"){
+                    when{
+                        text.isBlank()->{edit.requestFocus();toast("先寫下一句話，或按「用說的」。")}
+                        text.length>6000->toast("每篇最多 6000 字，請先分段。")
+                        else->summarize(Entry(LocalDateTime.now(),if(spoken)Origin.DICTATION else Origin.TEXT,text))
+                    }
+                },top=14)
+                stack.add(label("口述每段 25 秒，聲音留在手機。整理後由你確認。",13,muted).apply{gravity=Gravity.CENTER},top=10)
+                if(vault.tree==null)stack.add(link("選擇日記資料夾"){chooseTree()},top=8)
+                scheduleForegroundCheck()
+            }
+            Space.CHAT->chatPanel(stack,ready)
+            Space.REVIEW->reviewPanel(stack)
+        }
+    }
+
+    private fun chatPanel(stack:LinearLayout,ready:Boolean){
+        fun start(code:String){
+            if(!ready)toast("請先匯入手機模型。") else askLive(code)
+        }
+        val paired=DeviceIdentity.registered(this)
+        stack.add(card().apply{
+            add(label("即時語音",19,dark,true))
+            add(label("和拾日說說今天。結束時，手機只用你的發言整理草稿。",15,muted),top=8)
+            if(paired){
+                add(button("開始聊一聊"){start(DeviceIdentity.PRIVATE)},top=14)
+            }else if(DeviceIdentity.available){
+                add(secondary("第一次使用 · 連結這支手機"){pairDevice()},top=14)
+            }
+            add(label("Live 1.2 會把聲音傳給 OpenAI，按時間計費，每通最多 5 分鐘。分享記憶前會請你確認。",13,clay),top=10)
+        },top=16)
+        stack.add(card().apply{
+            add(label("只在手機聊",18,dark,true))
+            add(label("用語音或文字問過去的事，從日記裡找答案。",14,muted),top=6)
+            add(iconButton("問我的日記",R.drawable.ic_chat){openMemory(false,chat=true)},top=12)
+        },top=12)
+        val usb=card().apply{
+            add(label("接上 USB，在電腦開啟 Live-Input.cmd，再輸入配對碼。",14,muted))
+            val pair=passcode("8 位配對碼",8)
+            add(pair,top=10)
+            add(secondary("透過電腦開始對話"){
+                val code=pair.text.toString()
+                if(!code.matches(Regex("[0-9]{8}")))toast("請輸入 8 位配對碼。")
+                else{pair.text.clear();start(code)}
+            },top=10)
+        }
+        usb.isGone=DeviceIdentity.available
+        if(DeviceIdentity.available)stack.add(link("改用電腦配對"){usb.isGone=!usb.isGone},top=6)
+        stack.add(usb,top=8)
+    }
+    private fun passcode(title:String,length:Int)=field("",title,1){}.apply{
+        inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        isSingleLine=true
+        filters=arrayOf(InputFilter.LengthFilter(length))
+        background=box(paper,12)
+        setPadding(dp(14),dp(12),dp(14),dp(12))
+        contentDescription=title
+    }
+    private fun pairDevice(){
+        if(!DeviceIdentity.available || enrolling?.isActive==true)return
+        val panel=Column().apply{setPadding(dp(22),dp(6),dp(22),0)}
+        panel.add(label("只在首次設定時，輸入你在電腦上產生的 12 位登記碼。請勿輸入 API 金鑰。",15,muted))
+        val pin=passcode("12 位登記碼",12)
+        panel.add(pin,top=12)
+        val result=label("完成後，日常通話不需要連接電腦。",14,teal)
+        panel.add(result,top=12)
+        val dialog=android.app.AlertDialog.Builder(this).setTitle("連結私人語音服務")
+            .setView(panel).setNegativeButton("取消",null).setPositiveButton("連結",null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        val ok=dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+        val cancel=dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)
+        ok.setOnClickListener{
+            val code=pin.text.toString()
+            if(!code.matches(Regex("[0-9]{12}"))){result.setText(R.string.pair_digits);return@setOnClickListener}
+            pin.text.clear()
+            ok.isEnabled=false;cancel.isEnabled=false;pin.isEnabled=false
+            dialog.setCancelable(false)
+            result.text="正在驗證這支手機…"
+            enrolling=scope.launch{
+                try{
+                    withContext(Dispatchers.IO){
+                        Gateway.register(code)
+                        check(DeviceIdentity.mark(applicationContext,true))
+                    }
+                    dialog.dismiss()
+                    if(!isDestroyed && !isFinishing){
+                        notice="手機已連結。可以拔掉 USB，直接開始對話。"
+                        if(screen==Screen.SETTINGS)settings() else home()
+                    }
+                }catch(e:Exception){
+                    if(!isActive)return@launch
+                    result.text=if(e is GatewayFailure && e.status==403)
+                        "登記碼錯誤、過期或已使用。請核對電腦端設定。"
+                        else "沒有完成連結，請確認網路、手機解鎖與私人服務設定。"
+                    ok.isEnabled=true;cancel.isEnabled=true;pin.isEnabled=true
+                    dialog.setCancelable(true)
+                }
+            }
+        }
+    }
+
+    private fun reviewPanel(stack:LinearLayout){
+        val panel=card()
+        stack.add(panel,top=16)
+        val folder=vault.tree
+        if(folder==null){
+            panel.add(label("從你的第一篇日記開始",18,dark,true))
+            panel.add(label("選好資料夾後，拾日會在手機上找出不同日子裡的共同主題。",15,muted),top=8)
+            panel.add(secondary("選擇日記資料夾"){chooseTree()},top=12)
+            return
+        }
+        val today=java.time.LocalDate.now()
+        val status=label("正在找最近反覆出現的事…",16,teal,true)
+        panel.add(status)
+        panel.add(ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{isIndeterminate=true},8,top=18)
+        fun idle(message:String){
+            panel.removeAllViews()
+            panel.add(label(message,15,muted))
+            panel.add(link("重新回顧"){home()},top=8)
+        }
+        panel.add(link("停止整理"){stopReview();idle("已停止，沒有寫入日記。")},top=8)
+        fun cite(note:MemoryNote){
+            panel.add(label(note.day.toString(),13,teal,true),top=14)
+            panel.add(label(note.summary,16,dark),top=4)
+            panel.add(link("看這篇日記"){
+                scope.launch {
+                    val uri=withContext(Dispatchers.IO){runCatching{vault.linkForObsidian(note.file)}.getOrNull()}
+                    if(started && screen==Screen.HOME && space==Space.REVIEW && vault.tree==folder && hasWindowFocus()){
+                        if(uri==null)toast("找不到日記連結。") else openNote(uri)
+                    }
+                }
+            })
+        }
+        val predecessor=reviewJob
+        val runner=PersonalRunner(applicationContext)
+        reviewRunner=runner
+        reviewJob=scope.launch {
+            try {
+                predecessor?.join()
+                val choice=withTimeout(90000){withContext(Dispatchers.IO){
+                    PocketAgent.review(today,vault.memory(folder,true))
+                }}
+                val plan=choice.plan
+                val review=if(plan==null || checking?.await()!=true)null else withContext(Dispatchers.IO){
+                    runner.execute(plan){stage->status.post{
+                        if(reviewRunner===runner)status.text=when{
+                            stage.startsWith("1")->"在不同日子裡找線索…"
+                            stage.startsWith("2")->"正在對照前後的變化…"
+                            else->"挑一句值得想想的問題…"
+                        }
+                    }}
+                }
+                ensureActive()
+                if(review!=null && !withTimeout(90000){withContext(Dispatchers.IO){
+                    review.plan.matches(java.time.LocalDate.now(),vault.memory(folder,true))
+                }})throw Vault.Changed()
+                if(!started || screen!=Screen.HOME || space!=Space.REVIEW || reviewRunner!==runner)return@launch
+                if(vault.tree!=folder || today!=java.time.LocalDate.now())throw Vault.Changed()
+                panel.removeAllViews()
+                if(review!=null){
+                    panel.add(label("近 ${review.plan.days} 天  /  ${review.plan.topic}",14,teal,true))
+                    panel.add(label(review.question,21,dark,true),top=10)
+                    cite(review.pair.first)
+                    cite(review.pair.second)
+                    if(review.accepted<3)panel.add(label("部分內容由手機依原句與日期選出。",13,muted),top=6)
+                }else{
+                    panel.add(label(if(choice.recent.isEmpty())"這一年還沒有可回顧的日記" else "最近留下的片刻",18,dark,true))
+                    panel.add(label(if(plan!=null)"請先匯入模型，這裡先顯示日記原句。"
+                        else "累積不同日期、相近主題的日記後，這裡會自動整理變化。",14,muted),top=8)
+                    choice.recent.forEach(::cite)
+                }
+                if(choice.partial)panel.add(label("部分日記未納入。",13,clay),top=8)
+            }catch(e:Exception){
+                if(isActive && reviewRunner===runner)idle(if(e is Vault.Changed)"日記內容已變動。" else "這次未能完成回顧，請檢查資料夾或手機模型。")
+            }catch(_:LinkageError){if(isActive)idle("手機模型暫時無法載入。")}
+        }
+        stack.add(secondary("我的長期記憶"){openMemory(false,cards=true)},top=14)
+        val more=Column().apply{isGone=true}
+        stack.add(link("找一篇日記或選擇回顧期間"){more.isGone=!more.isGone},top=6)
         stack.add(more)
+        more.add(iconButton("搜尋日記",R.drawable.ic_find){openMemory(false)})
+        more.add(iconButton("看看主題之間的關聯",R.drawable.ic_graph){openMemory(false,graph=true)},top=8)
+        more.add(secondary("自選主題與另存跨日回顧"){openMemory(false,personal=true)},top=8)
+        fun period(title:String,icon:Int,action:()->Unit)=secondary(title,action).apply {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0,icon,0,0)
+            compoundDrawablePadding=dp(4)
+            setPadding(dp(4),dp(10),dp(4),dp(10))
+        }
         more.add(LinearLayout(this).apply{
-            add(secondary("搜尋日記"){openMemory(false)},weight=1f)
-            add(secondary("記憶圖譜"){openMemory(false,graph=true)},weight=1f,gap=8)
-        })
-        more.add(LinearLayout(this).apply {
-            add(tile("每日反思",R.drawable.ic_reflect){openMemory(true)},weight=1f)
-            add(tile("每週反思",R.drawable.ic_week){openMemory(false,weekly=true)},weight=1f,gap=8)
-            add(tile("每月反思",R.drawable.ic_month){openMemory(false,monthly=true)},weight=1f,gap=8)
+            add(period("每日",R.drawable.ic_reflect){openMemory(true)},weight=1f)
+            add(period("每週",R.drawable.ic_week){openMemory(false,weekly=true)},weight=1f,gap=8)
+            add(period("每月",R.drawable.ic_month){openMemory(false,monthly=true)},weight=1f,gap=8)
         },top=8)
-        more.add(link("用虛構對話試一次 · 全程離線") { demo() },top=6)
-        scheduleForegroundCheck()
     }
     private fun settings() {
         begin(Screen.SETTINGS, true)
@@ -246,8 +398,16 @@ class MainActivity : BookActivity() {
         stack.add(secondary("每週反思設定") { openMemory(false,weekly=true) },top=10)
         stack.add(secondary("每月反思設定") { openMemory(false,monthly=true) },top=10)
         stack.add(label("Live 1.2 連線",18,dark,true),top=21)
-        stack.add(label("連接電腦後執行 Live-Input.cmd。API Key 留在電腦。Live 原音經 WebRTC 送至 OpenAI，只分享你確認的摘錄。",14,muted),top=7)
-        stack.add(label("拾日  0.9.0  ·  Android 實機測試版",12,muted),top=19)
+        val paired=DeviceIdentity.registered(this)
+        stack.add(label(when{
+            paired->"這支手機已連結私人服務。每通取得一次性授權，不需電腦。"
+            DeviceIdentity.available->"首次連結後，手機就能獨立通話。"
+            else->"此版本未配置私人服務，可用電腦的 Live-Input.cmd 配對。"
+        },14,muted),top=7)
+        if(DeviceIdentity.available)stack.add(secondary(if(paired)"重新登記手機" else "連結私人語音服務"){pairDevice()},top=8)
+        stack.add(label("Live 原音透過 WebRTC 送至 OpenAI。只有你確認的摘錄會分享。請在私人服務端撤銷遺失裝置。",14,muted),top=8)
+        stack.add(link("用虛構對話試一次 · 全程離線"){demo()},top=8)
+        stack.add(label("拾日  ${BuildConfig.VERSION_NAME}  ·  個人測試版",12,muted),top=19)
     }
 
     private fun openMemory(reflect:Boolean,automatic:Boolean=false,chat:Boolean=false,weekly:Boolean=false,
@@ -256,6 +416,7 @@ class MainActivity : BookActivity() {
             confirm("先連接日記資料夾","請選擇手機中存放拾日日記的資料夾，再開啟檢索或反思。","選擇資料夾"){chooseTree()}
             return
         }
+        stopReview()
         autoCheck?.cancel()
         micRequest.clear()
         returningFromReview=automatic
@@ -274,10 +435,10 @@ class MainActivity : BookActivity() {
     // Open one due review per visit. A second due item must never immediately cover the home screen.
     private fun scheduleForegroundCheck() {
         autoCheck?.cancel()
-        if(!started || screen!=Screen.HOME || liveTab || (vault.autoHour==null && vault.weekHour==null && vault.monthHour==null)) return
+        if(!started || screen!=Screen.HOME || !PocketAgent.canRecord(space) || (vault.autoHour==null && vault.weekHour==null && vault.monthHour==null)) return
         autoCheck=scope.launch {
             delay(700)
-            while(isActive && started && screen==Screen.HOME && !liveTab) {
+            while(isActive && started && screen==Screen.HOME && PocketAgent.canRecord(space)) {
                 val now=LocalDateTime.now()
                 val due=ReflectionGate.due(now,vault.autoHour,vault.lastRun,vault.weekHour,vault.weekRun,vault.monthHour,vault.monthRun)
                 if (hasWindowFocus() && !micRequest.waitingForLocal && text.isBlank() && currentFocus !is EditText && due!=null) {
@@ -291,7 +452,7 @@ class MainActivity : BookActivity() {
     }
 
     private fun askDictation() {
-        if(speechJob?.isActive==true || micRequest.waitingForLocal || live!=null || liveTab) return
+        if(speechJob?.isActive==true || micRequest.waitingForLocal || live!=null || !PocketAgent.canRecord(space)) return
         if(text.length>=6000) {toast("請先整理現有文字，或縮短原文。");return}
         if(LocalModel.path(this).length()!=LocalModel.SIZE) {toast("請先在設定匯入本機模型。");return}
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED) record()
@@ -308,7 +469,7 @@ class MainActivity : BookActivity() {
     }
 
     private fun record() {
-        if (screen!=Screen.HOME || !started || liveTab || live!=null || speechJob?.isActive==true) return
+        if (screen!=Screen.HOME || !started || !PocketAgent.canRecord(space) || live!=null || speechJob?.isActive==true) return
         begin(Screen.RECORD,true)
         banner("說說今天的事","離線口述  /  聲音只留在手機")
         val stack=body()
@@ -405,7 +566,8 @@ class MainActivity : BookActivity() {
         closed(Origin.DEMO,true)
     }
     private fun askLive(code:String) {
-        confirm("啟用原生 Live 語音？","原音將傳送給 OpenAI。請勿說出私密資訊。將使用電腦的 API 額度，每次限 5 分鐘，轉到背景會中止通話。日記草稿留在手機，確認後才寫入。","同意並連線") {
+        val via=if(code==DeviceIdentity.PRIVATE)"私人服務" else "電腦配對"
+        confirm("開始即時語音？","透過$via 建立連線，原音會傳給 OpenAI 並計費。請勿說出私密資訊。每通最多 5 分鐘，離開畫面會中止。日記草稿留在手機，確認後才寫入。","同意並連線") {
             val ticket=micRequest.checkLive()
             scope.launch {
                 val verified=checking?.await()==true
@@ -430,7 +592,7 @@ class MainActivity : BookActivity() {
         private var ranking:Job?=null
         private var lateCaption:((String)->Unit)?=null
         fun topic(words:String){
-            if(lookup.visibility==View.GONE){
+            if(lookup.isGone){
                 lateCaption?.invoke(words)
                 return
             }
@@ -461,8 +623,8 @@ class MainActivity : BookActivity() {
                     holder.post{scroll.smoothScrollTo(0,(holder.top-dp(76)).coerceAtLeast(0))}
                 }
                 "resumed"->{lookup.visibility=View.VISIBLE;hint.text="已恢復送音。";scroll.smoothScrollTo(0,0)}
-                "pending"->hint.text="已送出，等待 Live 確認。"
-                "shared"->{pending=false;hint.text="Live 已收到摘錄。"}
+                "pending"->hint.setText(R.string.live_pending)
+                "shared"->{pending=false;hint.setText(R.string.live_shared)}
                 "unconfirmed"->{pending=false;hint.text="未確認是否收到，請勿重複分享。"}
             }
         }
@@ -508,7 +670,7 @@ class MainActivity : BookActivity() {
                             }
                             return@launch
                         }
-                        if(automatic)hint.text="手機推薦 ${cards.size} 筆，尚未分享。通話仍計費。"
+                        if(automatic)hint.text=getString(R.string.live_matches,cards.size)
                         val list=Column()
                         fun draw(keyword:String,limit:Int=8){
                             list.removeAllViews()
@@ -548,7 +710,7 @@ class MainActivity : BookActivity() {
                     }catch(_:Exception){if(current())hint.text="無法開啟已確認記憶，未分享。"}
                 }
             }
-            holder.add(secondary("選取已確認的長期記憶"){showCards(false)},top=8)
+            holder.add(secondary("手動選一筆記憶"){showCards(false)},top=8)
             refresh={if(!pending)showCards(true)}
             lateCaption={words->
                 val latest=words.trim().substringAfterLast('\n').takeLast(160)
@@ -563,10 +725,16 @@ class MainActivity : BookActivity() {
                 contextLabel.text=prior?.let { "可追問「更早之前呢？」或「下一步呢？」 · "+it.query.rangeLabel() } ?: "可問上週、昨天或最近 7 天。"
             }
             contextText()
-            holder.add(contextLabel,top=8)
-            holder.add(link("清除本次查詢脈絡"){invalidate();prior=null;query.setText("");contextText()})
-            holder.add(query,top=8)
-            holder.add(link("用這個問題重新推薦 · 只在手機比對"){showCards(true)})
+            val options=Column().apply{isGone=true}
+            holder.add(link("校對問題、找日記或判斷意圖"){
+                options.isGone=!options.isGone
+                if(!options.isGone)holder.post{scroll.smoothScrollBy(0,dp(180))}
+            },top=6)
+            holder.add(options)
+            options.add(contextLabel,top=8)
+            options.add(link("清除本次查詢脈絡"){invalidate();prior=null;query.setText("");contextText()})
+            options.add(query,top=8)
+            options.add(link("用這個問題重新推薦 · 只在手機比對"){showCards(true)})
             fun ask(decide:Boolean){
                 lateCaption=null
                 val q=query.text.toString().trim()
@@ -631,15 +799,15 @@ class MainActivity : BookActivity() {
                                 })
                             }
                         }catch(e:CancellationException){throw e}
-                        catch(_:Exception){if(current())hint.text="無法完成，請檢查電腦服務或日記資料夾。"}
+                        catch(_:Exception){if(current())hint.text="無法完成，請檢查語音服務或日記資料夾。"}
                     }
                 }
-                if(decide)confirm("付費分類並視需要查本機","只將以下問題經電腦傳給 OpenAI Decisions。日記另行確認。\n\n$q","同意分類"){execute()}
+                if(decide)confirm("付費分類並視需要查本機","只將以下問題經連線服務傳給 OpenAI Decisions。日記另行確認。\n\n$q","同意分類"){execute()}
                 else execute()
             }
-            holder.add(button("用這句話找日記 · 只在手機"){ask(false)},top=8)
-            holder.add(secondary("請 Decisions 判斷意圖 · 付費"){ask(true)},top=6)
-            holder.add(results)
+            options.add(button("用這句話找日記 · 只在手機"){ask(false)},top=8)
+            options.add(secondary("請 Decisions 判斷意圖 · 付費"){ask(true)},top=6)
+            options.add(results)
         }
     }
 
@@ -688,8 +856,10 @@ class MainActivity : BookActivity() {
                 if(!isDestroyed && !isFinishing) {
                     val success=confirmed && (reason=="close_requested" || reason=="remote_hangup" || reason=="closed")
                     notice=if (success) "" else when(reason) {
-                        "gateway" -> "找不到 USB 服務，請先在電腦開啟拾日連線服務。"
-                        "pair" -> "配對碼不正確或已失效，請重新配對。"
+                        "gateway" -> if(code==DeviceIdentity.PRIVATE)"無法連上私人服務，請檢查網路。你也可以只在手機聊。" else "找不到 USB 服務，請先在電腦開啟拾日連線服務。"
+                        "setup" -> "私人服務尚未就緒，請檢查雲端設定。"
+                        "quota" -> "已達通話或短時間請求上限，請稍後再試。"
+                        "pair" -> if(code==DeviceIdentity.PRIVATE)"裝置授權失效，請確認手機時間或至設定重新登記。" else "配對碼不正確或已失效，請重新配對。"
                         "cancelled" -> "已取消連線。"
                         "permission" -> "未取得麥克風權限。"
                         "service" -> "Live 服務未接受請求，請確認金鑰、模型權限及額度。"
@@ -943,14 +1113,14 @@ class MainActivity : BookActivity() {
     private fun clearDraft() {
         if(entry?.source in listOf(Origin.TEXT, Origin.DICTATION) && screen==Screen.BUSY) { text="";spoken=false }
         entry=null; draft=null; notice=""; errorNote=""; transcript=Transcript()
-        originalIncluded=false; liveTab=false
+        originalIncluded=false; space=Space.WRITE
     }
     private fun discard() = confirm("放棄這份草稿？","尚未儲存的對話與摘要會從畫面移除。","放棄"){
         clearDraft(); home()
     }
     private fun goBack() {
         when (screen) {
-            Screen.HOME -> if(liveTab) {liveTab=false;home()} else moveTaskToBack(true)
+            Screen.HOME -> if(space!=Space.WRITE) {space=Space.WRITE;home()} else moveTaskToBack(true)
             Screen.PREVIEW -> discard()
             Screen.CALL -> stopLive()
             Screen.RECORD -> cancelDictation()
@@ -962,6 +1132,7 @@ class MainActivity : BookActivity() {
     override fun onStart() {
         super.onStart()
         started=true
+        if(screen==Screen.HOME && space==Space.REVIEW && reviewRunner==null && vault.tree!=null)home()
         if(returningFromReview) returningFromReview=false else scheduleForegroundCheck()
     }
     override fun onPause() {

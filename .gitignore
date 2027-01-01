@@ -26,3 +26,6 @@ dist/
 *.p12
 *.pem
 *.key
+.wrangler/
+.dev.vars*
+*.secrets.json

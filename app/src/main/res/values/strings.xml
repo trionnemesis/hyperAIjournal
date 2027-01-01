@@ -21,4 +21,9 @@
     <string name="stream_heard">首音約 %1$.2f 秒　·　已朗讀 %2$d 段。含辨識，不含校對等待。</string>
     <string name="stream_typed">送出至首音約 %1$.2f 秒　·　已朗讀 %2$d 段。</string>
     <string name="stream_replay">這次朗讀的首音約 %1$.2f 秒　·　共 %2$d 段。</string>
+    <string name="pair_digits">請填滿 12 位數字。</string>
+    <string name="live_pending">已送出，等待 Live 確認。</string>
+    <string name="live_shared">Live 已收到摘錄。</string>
+    <string name="live_matches">手機推薦 %1$d 筆，尚未分享。通話仍計費。</string>
+    <string name="card_totals">已確認 %1$d / 500 筆　·　排除 %2$d 篇日記</string>
 </resources>

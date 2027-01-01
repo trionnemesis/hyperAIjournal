@@ -35,7 +35,7 @@ class RagProbeActivity:Activity() {
                 check(checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE)==PackageManager.PERMISSION_DENIED)
                 val cards=setOf("save90","edit90","forget90","verify90")
                 val history=setOf("graph","archive","mseed","month","mstored","mdue","mfinished")
-                check(mode in cards || mode in history || mode in setOf("adaptive100","personal80","vectors","rank","talk","stress","seed","week","stored","due","finished","tts","voice","interrupt","profile","prompt50","cold","warm","dev50","test50","extra50","preflight","saf50","wave60","rank60","talk60","cancel60","tune60","stream60","classic60","cold60","cross60","capture60","saf60","study60","compact60"))
+                check(mode in cards || mode in history || mode in setOf("pocket110","adaptive100","personal80","vectors","rank","talk","stress","seed","week","stored","due","finished","tts","voice","interrupt","profile","prompt50","cold","warm","dev50","test50","extra50","preflight","saf50","wave60","rank60","talk60","cancel60","tune60","stream60","classic60","cold60","cross60","capture60","saf60","study60","compact60"))
                 val uid=android.os.Process.myUid()
                 val startTx=TrafficStats.getUidTxBytes(uid)
                 val startRx=TrafficStats.getUidRxBytes(uid)
@@ -43,6 +43,7 @@ class RagProbeActivity:Activity() {
                 withTimeout(200000) {
                     when(mode) {
                         in cards -> CardProbe.run(applicationContext,mode,::step)
+                        "pocket110" -> PocketProbe.run(applicationContext,::step)
                         "adaptive100" -> AdaptiveProbe.run(applicationContext,::step)
                         "personal80" -> PersonalProbe.run(applicationContext,::step)
                         "wave60" -> StreamCases.waveform(applicationContext,::step)
