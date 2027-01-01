@@ -1,0 +1,45 @@
+# 拾日 · hyperAIjournal
+
+Android 的台灣繁體中文私人日記。可以直接書寫、離線口述、查詢日記或使用選配的 Live 語音對話。日記儲存為 Obsidian 可讀的 Markdown，長期記憶卡在手機另行加密。
+
+**1.0.0 個人測試版** · Android 12 以上、arm64-v8a。PoC 使用本機測試簽章，不是商店簽署版本。不同電腦的測試簽章通常不同，避免為換簽章直接移除含有記憶的安裝。
+
+## 使用方式
+
+1. 在設定中選擇本機資料夾並匯入 [Gemma 4 E2B LiteRT-LM](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/6e5c4f1e395deb959c494953478fa5cec4b8008f) 的 gemma-4-E2B-it.litertlm。依模型條款自行取得，檔案大小 2,588,147,712 bytes。App 驗證 SHA-256 後才載入。
+2. 記下今天，校對草稿再儲存。手機嘗試從摘要提出一句記憶建議，若與舊偏好衝突會提示核對。可直接略過。來源與模型判斷都可能有誤。
+3. 長期記憶可新增、更正、遺忘、設定期限或建立密碼加密備份。一般卡可在手機上推薦，私人卡需手動選取，敏感卡和到期卡禁止分享。預設為私人。實際分享仍需單筆確認。
+4. 以「問日記」查找過去的事件。週、月回顧和跨日整理使用日記資料，不自動將記憶卡或反思當作新日記。
+
+## 從原始碼建置
+
+準備 Node.js 22 以上、JDK 25、Android SDK Platform 36、Build Tools 36.0.0 和 platform-tools。設定 JAVA_HOME、ANDROID_HOME。建議使用純英數專案路徑。Gradle Wrapper 已固定版本及校驗碼。
+
+```powershell
+node scripts/prepare-assets.mjs
+node --test gateway/test.mjs gateway/decision-pilot.test.mjs gateway/hybrid.test.mjs
+.\gradlew.bat :app:testPocUnitTest :app:lintPoc :app:assemblePoc
+adb install -r app/build/outputs/apk/poc/app-poc.apk
+```
+
+macOS 或 Linux 使用 ./gradlew。模型下載是獨立、明確執行的建置步驟。請勿跳過，否則離線檢索、語音辨識或朗讀將缺少必要檔案。另有 debug、lab 測試變體，兩者使用相同的測試套件名稱，lab 不含網路權限。不要將測試變體當作主程式。
+
+## 選用雲端互動
+
+Windows 電腦安裝 Node.js 22 和 adb，使用可信任 USB 連線並確認 Android 偵錯授權。開啟 Live-Input.cmd，只在遮蔽視窗輸入自己的 OpenAI API 金鑰，手機只輸入一次性配對碼。需要有對應模型存取權與額度。電腦程序需要保持開啟，結束後請關閉。不要把金鑰放在 Kotlin、資源、Git、備份或配對碼欄位。
+
+- [Live](https://developers.openai.com/api/docs/guides/live) 會把麥克風原音傳給 OpenAI，依實際使用計費；每通前景上限五分鐘。暫停送音不等於停止計費。可在手機查看相關記憶，核對後單筆授權。雲端可能朗讀該內容。
+- [Decisions](https://developers.openai.com/api/docs/guides/decisions) 僅在本人另行核准後分類問題，最多 12 次。低信心時可直接使用手機查詢。雲端不能自主讀寫筆記庫。
+- 電腦端只在 loopback 提供配對與分類，透過 adb reverse 使用 47521。授權電腦和輸入法屬信任邊界。這個個人測試流程不適用於對外開放服務。完成測試後可以撤銷 USB 偵錯授權。
+
+## 隱私與限制
+
+- 原始日記和另存的回顧是未加密 Markdown。筆記庫及檔案提供者可能同步。記憶卡與原始日記有不同的生命週期。更正或遺忘日記衍生卡會排除整篇來源；不會刪除原文、已分享的內容或舊備份。
+- 解除授權只隱藏這個資料夾的卡片。清除 App、移除安裝或金鑰失效可能造成永久遺失。備份只包含卡片和來源排除標記；還原需要空的記憶庫與正確密碼。請保管密碼並管理舊備份。
+- 確認後才會永久記住。到期卡保留供本人續期或遺忘。建議與衝突偵測是啟發式輔助，不能保證完整理解時間、否定、同音詞或敏感性。
+
+## 模型與授權
+
+權重不隨原始碼發布。[下載腳本](scripts/prepare-assets.mjs) 固定模型版本並核對 SHA-256。來源包括 [BGE](https://huggingface.co/BAAI/bge-small-zh-v1.5)、[Xenova ONNX](https://huggingface.co/Xenova/bge-small-zh-v1.5)、[Zipformer](https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16) 和 [MeloTTS](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en)。相關第三方聲明保留於 app/src/main/assets。使用或散布前請核對各模型及相依套件條款。
+
+[1.0 設計決策與驗收](docs/SDD-100.md)
