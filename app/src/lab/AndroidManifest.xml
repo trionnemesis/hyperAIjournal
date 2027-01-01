@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+    <application android:label="拾日 · 離線驗證" tools:replace="android:label">
+        <activity android:name=".OfflineProbeActivity" android:exported="true" android:permission="android.permission.DUMP" />
+        <activity android:name=".HumanVoiceActivity" android:exported="true"
+            android:permission="android.permission.DUMP" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".RagProbeActivity" android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

@@ -1,0 +1,4 @@
+<resources>
+    <string name="probe_status">拾日  /  Gemma 4 E2B\n%1$s  ·  %2$s</string>
+    <string name="loop_status">拾日 · 本機模擬\n%1$s</string>
+</resources>

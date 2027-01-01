@@ -1,0 +1,17 @@
+* text=auto
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+gradlew text eol=lf
+*.md text eol=lf
+*.kt text eol=lf
+*.jsonl text eol=lf
+*.png binary
+*.jar binary
+*.apk binary
+*.onnx binary
+*.bin binary
+*.wav binary
+app/src/main/assets/melo/*.txt -text
+app/src/main/assets/zipformer/*.txt -text
+app/src/main/assets/bge/*.txt -text

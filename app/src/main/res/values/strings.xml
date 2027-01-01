@@ -1,0 +1,24 @@
+<resources>
+    <string name="book_title">拾日</string>
+    <string name="input_count">%1$d / 6000</string>
+    <string name="loading_model">正在載入 Gemma 4 E2B…</string>
+    <string name="local_progress">%1$s　·　手機本機運算</string>
+    <string name="mic_timer">00:%1$02d　/　00:25</string>
+    <string name="mic_result">手機辨識 %1$.1f 秒，請校對文字後再整理。</string>
+    <string name="auto_time">每日 %1$02d:00 起自動反思</string>
+    <string name="reflection_thinking">Gemma 4 正在手機挑選反思焦點…</string>
+    <string name="search_count">顯示 %1$d 篇　·　可搜尋 %2$d 篇</string>
+    <string name="weekly_time">每週一 %1$02d:00 起自動反思</string>
+    <string name="weekly_thinking">正在手機比對這週的片段，並請 Gemma 4 挑出焦點…</string>
+    <string name="chat_lookup">正在核對日記來源…</string>
+    <string name="monthly_time">每月 1 日 %1$02d:00 起自動反思</string>
+    <string name="monthly_thinking">正在整理這個月的片段，請 Gemma 4 挑選反思焦點…</string>
+    <string name="voice_review">手機辨識 %1$.1f 秒。請校對後再送出問題。</string>
+    <string name="voice_listening">正在聆聽　%1$d / 25 秒</string>
+    <string name="voice_speaking">正在朗讀，點下方按鈕可停止。</string>
+    <string name="voice_decoding">正在手機上辨識問題…</string>
+    <string name="graph_reading">正在核對跨日的主題與出處…</string>
+    <string name="stream_heard">首音約 %1$.2f 秒　·　已朗讀 %2$d 段。含辨識，不含校對等待。</string>
+    <string name="stream_typed">送出至首音約 %1$.2f 秒　·　已朗讀 %2$d 段。</string>
+    <string name="stream_replay">這次朗讀的首音約 %1$.2f 秒　·　共 %2$d 段。</string>
+</resources>

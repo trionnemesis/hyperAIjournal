@@ -1,0 +1,52 @@
+plugins { id 'com.android.application' }
+
+// An optional ASCII output path avoids Gradle test worker classpath issues on Windows.
+if (System.getenv('DAYBOOK_BUILD_DIR')) {
+    layout.buildDirectory = file(System.getenv('DAYBOOK_BUILD_DIR'))
+}
+
+android {
+    namespace = 'tw.daybook.pocket'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'tw.daybook.pocket'
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 12
+        versionName = '1.0.0'
+        ndk { abiFilters.add('arm64-v8a') }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildTypes {
+        debug {
+            // Never install a debuggable test build over a user's journal permissions.
+            applicationIdSuffix = '.lab'
+        }
+        lab {
+            initWith debug
+            matchingFallbacks = ['debug']
+        }
+        poc {
+            initWith release
+            debuggable = false
+            signingConfig = signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    packaging { resources { excludes += ['META-INF/DEPENDENCIES','META-INF/INDEX.LIST'] } }
+    lint { abortOnError = true }
+}
+androidComponents {
+    beforeVariants(selector().withBuildType('poc')) { variant -> variant.enableUnitTest = true }
+}
+dependencies {
+    // Dispatch system back gestures and window insets consistently from API 31 to 36.
+    implementation 'androidx.activity:activity:1.12.4'
+    implementation 'com.google.ai.edge.litertlm:litertlm-android:0.21.0'
+    // CPU inference for the pinned BGE sentence encoder, Zipformer ASR and MeloTTS.
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
+    testImplementation 'junit:junit:4.13.2'
+}

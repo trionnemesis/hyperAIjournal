@@ -1,0 +1,6 @@
+<resources>
+    <string name="book_title">拾日 · 驗證</string>
+    <string name="lab_stage">拾日 · 離線驗證\n%1$s</string>
+    <string name="trial_heading">第 %1$d 題　/　共 2 題</string>
+    <string name="trial_result">首音約 %1$.2f 秒，不含校對等待。原辨識相差 %2$d 字，草稿相差 %3$d 字。聽起來如何？</string>
+</resources>
