@@ -23,6 +23,11 @@ $phases=@('NO_INTERNET','caption','card','intent','diary','veto','consent','simu
           @('delta170')*3 + @('gate170','tasks170','manual170','network','PASS')
 $new=$items[0].mode -ceq 'live180'
 $baseline=$items[0].mode -ceq 'baseline180'
+$personal=$items[0].mode -ceq 'live190'
+if($personal){
+    $phases=@('NO_INTERNET') + @('word190')*28 + @('ask190')*20 + @('word190')*8 + @('ask190')*8 +
+        @('edit190')*20 + @('store190','correct190','network','PASS')
+}
 if($new){
     $phases=$phases[0..($phases.Count-3)] + @('intent180')*120 + @('enc180') + @('rank180')*32 +
         @('reminder180','network','PASS')
@@ -30,7 +35,7 @@ if($new){
 if($baseline){
     $phases=@('NO_INTERNET') + @('intent180')*120 + @('enc180') + @('rank180')*32 + @('network','PASS')
 }
-if($items.Count -ne $phases.Count){throw 'Run live180 or live170 to completion first'}
+if($items.Count -ne $phases.Count){throw 'Run live190, live180 or live170 to completion first'}
 $stages=@{}
 for($i=0;$i -lt $phases.Count;$i++){
     $item=$items[$i]
@@ -47,8 +52,53 @@ function Assert-LabFields($Event,[hashtable]$Expected){
         }
     }
 }
-if(!$new -and !$baseline -and $items[0].mode -cne 'live170'){throw 'Expected live180 or live170'}
+if(!$new -and !$baseline -and !$personal -and $items[0].mode -cne 'live170'){throw 'Expected live190, live180 or live170'}
 Assert-LabFields $stages.network @{tx=0;rx=0}
+if($personal){
+    $path=Join-Path (Split-Path $PSScriptRoot) 'memory-core/src/test/resources/personal-190.txt'
+    $frozen=@(Get-Content -LiteralPath $path -Encoding UTF8|Where-Object {$_ -and !$_.StartsWith('#')})
+    $digest=[Security.Cryptography.SHA256]::Create()
+    try{
+        $hash=$digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($frozen -join [char]10))
+        if($frozen.Count -ne 84 -or [BitConverter]::ToString($hash).Replace('-','') -ne 'ff5f6f40eff63f48b06d542a4dd590e49b8a4f98f16924e5e79c9d878baa9795'){
+            throw 'Frozen 1.9 receipt changed'
+        }
+    }finally{$digest.Dispose()}
+    $shape=@{word190=@('set','i','expected','before','after','active');ask190=@('set','i','named','result')
+        edit190=@('i','label','learned')}
+    $sum=[ordered]@{}
+    for($i=0;$i -lt 84;$i++){
+        $row=$items[1+$i]
+        $ref=$frozen[$i].Split(' ')
+        $keys=@('stage','thermal','pssKiB')+$shape[$row.stage]
+        if(Compare-Object $keys @($row.PSObject.Properties.Name) -CaseSensitive){throw "Unexpected 1.9 row shape at $i"}
+        if($row.stage -cne 'edit190' -and $row.set -cne $ref[1]){throw "Set mismatch at $i"}
+        $name="$($ref[0]) $($ref[1])"
+        if(!$sum.Contains($name)){$sum[$name]=[pscustomobject]@{Split="1.9 $($ref[1])";Cases=0;Before=0;After=0;Lost=0;FalseAnswers=0}}
+        $t=$sum[$name]
+        $t.Cases++
+        if($row.stage -ceq 'word190'){
+            Assert-LabFields $row @{i=[int]$ref[2];expected=[int]$ref[3];before=[int]$ref[4];after=[int]$ref[5];active=($ref[6] -ceq '1')}
+            if($row.before -eq $row.expected){$t.Before++;if($row.after -ne $row.expected){$t.Lost++}}
+            if($row.after -eq $row.expected){$t.After++}
+            if($row.after -ne -1 -and $row.after -ne $row.expected -and $row.after -ne $row.before){$t.FalseAnswers++}
+        }elseif($row.stage -ceq 'ask190'){
+            Assert-LabFields $row @{i=[int]$ref[2];named=($ref[3] -ceq '1');result=[int]$ref[4]}
+            if($row.result -eq [int]$row.named){$t.After++}
+            if($row.result -eq -1 -or ($row.result -eq 1 -and !$row.named)){$t.FalseAnswers++}
+        }else{
+            Assert-LabFields $row @{i=[int]$ref[2];label=($ref[3] -ceq '1');learned=($ref[4] -ceq '1')}
+            if($row.label -eq $row.learned){$t.After++}elseif($row.learned){$t.FalseAnswers++}
+        }
+    }
+    if(@($sum.Values|Where-Object {$_.Lost -or $_.FalseAnswers}).Count){throw 'Learned words harmed a result'}
+    if($sum['W learned'].After-$sum['W learned'].Before -lt 10 -or $sum['A unseen'].After -lt 9 -or
+       $sum['A silent'].After -ne 8 -or $sum['E edits'].After -lt 19){throw 'Below the declared 1.9 thresholds'}
+    Assert-LabFields $stages.store190 @{reopened=$true;scoped=$true;sealed=$true;paused=$true;cleared=$true}
+    Assert-LabFields $stages.correct190 @{reads=2;issued=0;once=$true;localHidden=$true;staleRejected=$true}
+    $sum.Values
+    return
+}
 if($new -or $baseline){
     # Bind both labs to the same frozen numeric outcomes, without card or query text.
     $path=Join-Path (Split-Path $PSScriptRoot) 'memory-core/src/test/resources/intelligence-180.txt'

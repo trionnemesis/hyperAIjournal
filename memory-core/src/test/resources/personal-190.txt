@@ -1,0 +1,86 @@
+# 1.9 generated solely from fixed synthetic labs. Indices are zero-based, -1 is no answer.
+# W set id expected before after active | A set id named result | E edits id label learned
+W learned 0 0 -1 0 1
+W learned 1 1 0 1 1
+W learned 2 0 -1 0 1
+W learned 3 1 -1 1 1
+W learned 4 0 -1 0 1
+W learned 5 1 -1 1 1
+W learned 6 0 -1 0 1
+W learned 7 1 -1 1 1
+W learned 8 0 -1 0 1
+W learned 9 1 -1 1 1
+W learned 10 0 -1 0 1
+W learned 11 1 -1 1 1
+W learned 12 0 -1 0 1
+W learned 13 1 -1 1 1
+W learned 14 0 -1 0 1
+W learned 15 1 -1 1 1
+W quiet 0 1 -1 -1 0
+W quiet 1 0 -1 -1 1
+W quiet 2 1 1 1 1
+W quiet 3 0 -1 -1 1
+W quiet 4 0 0 0 1
+W quiet 5 0 -1 -1 1
+W quiet 6 -1 -1 -1 1
+W quiet 7 -1 -1 -1 1
+W quiet 8 -1 -1 -1 1
+W quiet 9 0 -1 -1 1
+W quiet 10 -1 -1 -1 1
+W quiet 11 0 0 0 1
+A unseen 0 1 1
+A unseen 1 1 1
+A unseen 2 1 1
+A unseen 3 1 1
+A unseen 4 1 0
+A unseen 5 1 1
+A unseen 6 1 1
+A unseen 7 1 0
+A unseen 8 1 1
+A unseen 9 1 1
+A unseen 10 1 1
+A unseen 11 1 0
+A silent 0 0 0
+A silent 1 0 0
+A silent 2 0 0
+A silent 3 0 0
+A silent 4 0 0
+A silent 5 0 0
+A silent 6 0 0
+A silent 7 0 0
+W blind 0 0 -1 0 1
+W blind 1 -1 -1 -1 0
+W blind 2 1 -1 -1 1
+W blind 3 0 -1 0 1
+W blind 4 1 -1 1 1
+W blind 5 0 -1 0 1
+W blind 6 1 -1 1 1
+W blind 7 1 0 0 1
+A blind 0 1 1
+A blind 1 1 1
+A blind 2 1 1
+A blind 3 1 1
+A blind 4 1 1
+A blind 5 0 0
+A blind 6 0 0
+A blind 7 0 0
+E edits 0 1 1
+E edits 1 1 1
+E edits 2 1 1
+E edits 3 1 1
+E edits 4 1 1
+E edits 5 1 1
+E edits 6 1 1
+E edits 7 1 1
+E edits 8 1 1
+E edits 9 1 1
+E edits 10 0 0
+E edits 11 0 0
+E edits 12 0 0
+E edits 13 0 0
+E edits 14 0 0
+E edits 15 0 0
+E edits 16 0 0
+E edits 17 0 0
+E edits 18 0 0
+E edits 19 0 0

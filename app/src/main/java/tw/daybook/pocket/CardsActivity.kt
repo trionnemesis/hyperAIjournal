@@ -28,6 +28,9 @@ internal class CardsActivity:PrivatePage(){
                     returning=true
                     startActivity(android.content.Intent(this@CardsActivity,BackupActivity::class.java))
                 },top=8)
+                page.add(secondary("個人詞彙"){
+                    startActivity(android.content.Intent(this@CardsActivity,WordsActivity::class.java))
+                },top=8)
                 val expired=state.rows.count{it.expired()}
                 if(expired>0)page.add(label("有 $expired 筆已到期，已停止分享。可更正期限或遺忘。",14,clay,true),top=10)
                 page.add(label("依筆記庫分開保存，不寫入 Obsidian。解除授權只會隱藏，重新授權原資料夾可再讀取。移除 App 會失去這些記憶。",14,muted),top=10)
@@ -52,7 +55,13 @@ internal class CardsActivity:PrivatePage(){
                                     saving=true
                                     scope.launch{
                                         try{
-                                            withContext(Dispatchers.IO){store.update{it.forget(item)}}
+                                            withContext(Dispatchers.IO){
+                                                val left=store.update{it.forget(item)}.rows.map {Sounds.plain(it.body)}
+                                                // A learned word must not outlive the only card that mentioned it.
+                                                WordStore(applicationContext,folder.toString()).update {
+                                                    it.purge(Sounds.plain(item.body),left)
+                                                }
+                                            }
                                             refresh()
                                         }catch(_:Exception){toast("刪除未確認，請重新開啟檢查。")}
                                         finally{saving=false}

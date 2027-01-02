@@ -2,6 +2,9 @@ package tw.daybook.pocket
 
 import android.Manifest
 import android.net.Uri
+import tw.daybook.memory.LearnedTerm
+import tw.daybook.memory.TermState
+import tw.daybook.memory.Turn
 import tw.daybook.memory.WorkflowEngine
 import tw.daybook.memory.WorkflowReport
 import tw.daybook.memory.StopReason
@@ -61,6 +64,8 @@ class MainActivity : BookActivity() {
     private var originalIncluded = false
     private var text = ""
     private var notice = ""
+    /** Offered after dictation, never applied to a diary without a tap. */
+    private var replacements=emptyList<LearnedTerm>()
     private var elapsed = 0L
     private var space=Space.WRITE
     private val liveTab get()=space==Space.CHAT
@@ -198,6 +203,8 @@ class MainActivity : BookActivity() {
                     add(count.apply{gravity=Gravity.END},weight=1f,gap=6)
                 },top=12)
                 stack.add(note,top=16)
+                for(word in replacements.filter {it.heard in text})stack.add(
+                    secondary("把「${word.heard}」改成「${word.meant}」"){text=text.replace(word.heard,word.meant);home()},top=8)
                 stack.add(button("幫我整理成日記"){
                     when{
                         text.isBlank()->{edit.requestFocus();toast("先寫下一句話，或按「用說的」。")}
@@ -644,6 +651,11 @@ class MainActivity : BookActivity() {
                 }
                 ensureActive()
                 text=Dictation.append(text,result.first)
+                replacements=withContext(Dispatchers.IO){
+                    val folder=vault.tree ?: return@withContext emptyList()
+                    WordStore(applicationContext,folder.toString()).readOrEmpty().terms
+                        .filter {it.state==TermState.ACTIVE && it.heard in result.first}.take(2)
+                }
                 spoken=true
                 notice=getString(R.string.mic_result,result.second/1000.0)
             } catch (_:CancellationException) {
@@ -765,6 +777,83 @@ class MainActivity : BookActivity() {
         private var watchdog:Job?=null
         private var prior:RecallTurn?=null
         val inline=Column().apply{isGone=true}
+        /** Statements about a word, kept apart from sharing controls. Cleared by the next question. */
+        val wordRow=Column().apply{isGone=true}
+        private val sounds by lazy { runCatching {Sounds.load(applicationContext)}.getOrNull() }
+        private val declined=mutableSetOf<String>()
+        private var correctedFrom:LiveUtterance?=null
+        private fun clearWords(){wordRow.removeAllViews();wordRow.isGone=true}
+        private fun guarded(title:String,primary:Boolean=false,action:()->Unit)=
+            (if(primary)button(title,action=action) else secondary(title,action)).apply {
+                filterTouchesWhenObscured=true
+                isEnabled=false
+                postDelayed({if(isAttachedToWindow)isEnabled=true},450)
+            }
+        private fun wordStore(folder:Uri,job:suspend ()->String){
+            val call=live ?: return
+            scope.launch {
+                val message=try{withContext(Dispatchers.IO){job()}}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){"詞彙沒有更新，請稍後在個人詞彙頁核對。"}
+                if(live===call && vault.tree==folder && wordRow.isAttachedToWindow){
+                    wordRow.removeAllViews()
+                    wordRow.isGone=false
+                    wordRow.add(label(message,13,teal))
+                }
+            }
+        }
+        private fun remember(folder:Uri,pair:SoundPair)=wordStore(folder){
+            WordLearning.describe(WordLearning.confirm(applicationContext,vault,folder,pair))
+        }
+        /** One question, only after an empty read. Both answers are about the word, not about sharing. */
+        private fun askWord(folder:Uri,input:LiveUtterance,ticket:Turn<LiveSuggestion>,pair:SoundPair,current:()->Boolean){
+            paths.asked()
+            inline.isGone=false
+            inline.add(label("沒找到「${pair.heard}」。你是說「${pair.meant}」嗎？",15,dark,true))
+            inline.add(LinearLayout(this@MainActivity).apply {
+                add(guarded("不是"){
+                    if(current()){
+                        declined.add(pair.heard)
+                        resetAgent()
+                        hint.text="好，照原字查。"
+                        wordStore(folder){
+                            val store=WordStore(applicationContext,folder.toString())
+                            val known=store.update {
+                                if(it.find(pair.heard)?.meant==pair.meant)it.reject(pair.heard) else it
+                            }.find(pair.heard)
+                            if(known?.meant==pair.meant && known.state==TermState.PAUSED)"已停用這個詞。" else "這次不使用這個詞。"
+                        }
+                    }
+                },weight=1f)
+                add(guarded("是，找「${pair.meant}」",true){
+                    if(current() && !pending){
+                        val fixed=Sounds.plain(input.words).replace(pair.heard,pair.meant)
+                        val lookup=session.requestCorrection(ticket,fixed)
+                        if(lookup==null)resetAgent() else {
+                            correctedFrom=input
+                            paths.corrected()
+                            topic(input.copy(words=fixed),corrected=lookup,pair=pair)
+                        }
+                    }
+                },weight=1.7f,gap=8)
+            },top=8)
+        }
+        /** The same tap confirms a word already in trial. A new word needs its own explicit tap. */
+        private fun offerMemory(folder:Uri,pair:SoundPair){
+            val call=live ?: return
+            scope.launch {
+                val words=withContext(Dispatchers.IO){runCatching {WordStore(applicationContext,folder.toString()).read()}.getOrNull()}
+                if(words==null || live!==call || vault.tree!=folder || !wordRow.isAttachedToWindow)return@launch
+                val known=words.find(pair.heard)?.let {it.meant==pair.meant && it.state==TermState.TRIAL}==true
+                if(known || words.automatic)return@launch remember(folder,pair)
+                wordRow.removeAllViews()
+                wordRow.isGone=false
+                wordRow.add(guarded("記住「${pair.heard}」是「${pair.meant}」"){
+                    if(foreground() && live===call && vault.tree==folder)remember(folder,pair)
+                })
+                wordRow.add(label("只存這兩個詞在手機。不影響是否分享。",13,muted),top=4)
+            }
+        }
         private val serial=kotlinx.coroutines.sync.Mutex()
         private var enabled=skills.isNotEmpty()
         private val suggestCards get()=LiveSkill.allowCardSuggestions(skills,enabled)
@@ -836,7 +925,11 @@ class MainActivity : BookActivity() {
         }
         private fun foreground()=started && !isFinishing && !isDestroyed && screen==Screen.CALL &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-        fun topic(input:LiveUtterance,manual:UserLookup<LiveSuggestion>?=null){
+        fun topic(input:LiveUtterance,manual:UserLookup<LiveSuggestion>?=null,
+                  corrected:UserLookup<LiveSuggestion>?=null,pair:SoundPair?=null){
+            val tapped=manual ?: corrected
+            // A repeated caption fragment must not cancel the correction the user just made.
+            if(tapped==null && input==correctedFrom)return
             if(lookup.isGone){
                 lateCaption?.invoke(input.words)
                 return
@@ -844,14 +937,18 @@ class MainActivity : BookActivity() {
             if(!enabled || !foreground() || !lookup.isEnabled)return
             val call=live ?: return
             val folder=vault.tree ?: return resetAgent()
-            val ticket=manual?.turn ?: session.begin(input)
+            val ticket=tapped?.turn ?: session.begin(input)
             if(ticket==null){
                 if(!session.hasTurn)dismissInline()
                 return
             }
             dismissInline()
+            clearWords()
+            if(tapped==null)correctedFrom=null
             val store by lazy {CardStore(applicationContext,folder.toString())}
-            val agent=LiveMemoryAgent({store.read()},{vault.memory(folder)}){BgeEncoder(applicationContext)}
+            val heard=WordTrace()
+            val agent=LiveMemoryAgent({store.read()},{vault.memory(folder)},
+                {WordStore(applicationContext,folder.toString()).readOrEmpty()},{sounds}){BgeEncoder(applicationContext)}
             fun current()=foreground() && enabled && !lookup.isGone && lookup.isEnabled && live===call &&
                 folder==vault.tree && session.current(ticket)
             expiry=scope.launch{
@@ -859,7 +956,7 @@ class MainActivity : BookActivity() {
                 if(session.current(ticket))resetAgent()
             }
             ranking=scope.launch {
-                if(manual==null)delay(650)
+                if(tapped==null)delay(650)
                 if(!current())return@launch
                 var lookedUp=false
                 var proactive=false
@@ -871,7 +968,8 @@ class MainActivity : BookActivity() {
                             if(!current())throw CancellationException()
                             agent.dispatch(session,ticket,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),skills,
                                 routing(call),references,{choice->path=choice;paths.visit(choice)},
-                                {chosen->task=chosen;paths.visit(chosen)},manual,reminders,{proactive=true}){
+                                {chosen->task=chosen;paths.visit(chosen)},manual,reminders,{proactive=true},
+                                corrected,pair?.meant,heard){
                                 if(!current())throw CancellationException()
                                 if(manual!=null)paths.assisted()
                                 lookedUp=true
@@ -897,7 +995,15 @@ class MainActivity : BookActivity() {
                 if(!current())return@launch
                 inline.removeAllViews()
                 val result=execution?.value
+                if(tapped==null || manual!=null)paths.words(heard)
+                if(corrected!=null && pair!=null)offerMemory(folder,pair)
                 if(result==null){
+                    val option=heard.option
+                    if(corrected==null && option!=null && execution?.trace?.outcome==Outcome.EMPTY &&
+                        !pending && option.heard !in declined && manual==null){
+                        askWord(folder,input,ticket,option,::current)
+                        return@launch
+                    }
                     if(manual==null && !lookedUp && !pending && execution?.trace?.outcome==Outcome.NO_MATCH &&
                         !path.maySearch){
                         val option=SpokenIntent.localOption(input.words)
@@ -959,6 +1065,18 @@ class MainActivity : BookActivity() {
                 val title=if(result.depth==0)"找到一筆$kind" else "接續上題 · $kind"
                 val source=result.source()
                 inline.isGone=false
+                heard.applied?.let { word->
+                    wordRow.isGone=false
+                    wordRow.add(label("聽成「${word.heard}」，已用「${word.meant}」查。",13,teal))
+                    wordRow.add(guarded("不是這個詞"){
+                        if(foreground() && live===call && vault.tree==folder){
+                            declined.add(word.heard)
+                            resetAgent()
+                            wordStore(folder){WordLearning.describe(WordStore(applicationContext,folder.toString())
+                                .update {it.reject(word.heard)}.find(word.heard)!!)}
+                        }
+                    },top=4)
+                }
                 fun normalPreview(){
                     inline.removeAllViews()
                     inline.add(button("$title · 預覽") preview@{
@@ -1099,7 +1217,7 @@ class MainActivity : BookActivity() {
             results.removeAllViews()
             suggestions.removeAllViews()
         }
-        fun clear(){lateCaption=null;invalidate();holder.removeAllViews()}
+        fun clear(){lateCaption=null;clearWords();invalidate();holder.removeAllViews()}
         fun state(value:String,sequence:Long){
             when(value){
                 "paused"->{
@@ -1240,6 +1358,7 @@ class MainActivity : BookActivity() {
                 val id=revision
                 val folder=vault.tree ?: return
                 val anchor=transcript.latestUser()
+                val anchorWords=anchor?.words?.takeIf {it.length<=160}
                 fun current()=foreground() && lookup.isGone && live===call && revision==id && vault.tree==folder &&
                     (!decide || transcript.latestUser()==anchor)
                 fun execute(){
@@ -1274,6 +1393,15 @@ class MainActivity : BookActivity() {
                             if(!current())return@launch
                             prior=turn ?: anchor?.takeIf{spec.follow && spec.error==null}
                             contextText()
+                            if(spec.error==null && anchorWords!=null){
+                                val lesson=withContext(Dispatchers.IO){
+                                    val cards=CardStore(applicationContext,folder.toString()).read().rows
+                                        .filter {it.privacy==Privacy.NORMAL && it.shareable()}.map {Sounds.plain(it.body)}
+                                    sounds?.lesson(anchorWords,q,cards+listOfNotNull(turn?.answers?.joinToString {Sounds.plain(it.quote)}))
+                                }
+                                if(!current())return@launch
+                                if(lesson!=null)offerMemory(folder,lesson)
+                            }
                             hint.text=spec.error ?: (spec.rangeLabel()+" · "+if(turn==null)"找不到相關日記。" else "只在手機顯示，請核對後再分享。")
                             turn?.answers?.forEach { citation->
                                 val hit=citation.hit
@@ -1369,6 +1497,7 @@ class MainActivity : BookActivity() {
         },top=10)
         stack.add(end,52,top=10)
         stack.add(panel.inline,top=10)
+        stack.add(panel.wordRow,top=8)
         stack.add(panel.hint,top=8)
         stack.add(panel.reminderBox,top=8)
         stack.add(panel.holder,top=8)
@@ -1667,6 +1796,7 @@ class MainActivity : BookActivity() {
         }
     }
     private fun clearDraft() {
+        replacements=emptyList()
         lastLiveReport=null
         lastRoutes=""
         if(entry?.source in listOf(Origin.TEXT, Origin.DICTATION) && screen==Screen.BUSY) { text="";spoken=false }

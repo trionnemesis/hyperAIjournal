@@ -35,6 +35,7 @@ class WorkflowEngine<T : Any>(
     private var missed: Turn<T>? = null
     private var manualTurn: Turn<T>? = null
     private var missedAt = 0L
+    private var emptied: Turn<T>? = null
     var phase = WorkflowPhase.IDLE
         private set
     val waiting get() = session.waiting
@@ -55,6 +56,7 @@ class WorkflowEngine<T : Any>(
     private fun transition(next: WorkflowPhase) {
         epoch++
         missed = null
+        emptied = null
         manualTurn = null
         phase = next
         open = null
@@ -125,6 +127,10 @@ class WorkflowEngine<T : Any>(
                 missed = ticket
                 missedAt = clock()
             }
+            if (answer.trace.outcome == Outcome.EMPTY && ticket !== manualTurn) {
+                emptied = ticket
+                missedAt = clock()
+            }
         }
         return answer
     }
@@ -135,12 +141,28 @@ class WorkflowEngine<T : Any>(
      * read budget and registry. This method never performs a lookup itself.
      */
     fun requestLocal(ticket: Turn<T>): UserLookup<T>? {
-        if (missed !== ticket || closed || phase != WorkflowPhase.IDLE || open != null) return null
+        if (missed !== ticket) return null
+        return retry(ticket, ticket.input.words)
+    }
+
+    /**
+     * Call only from a deliberate tap after a read that found nothing. The user corrects how
+     * their own words were heard. One retry per turn, without a parent, on the same read budget.
+     * This method never performs a lookup, shares evidence or records what was corrected.
+     */
+    fun requestCorrection(ticket: Turn<T>, words: String): UserLookup<T>? {
+        if (emptied !== ticket || words == ticket.input.words || !Evidence.validLine(words, 160)) return null
+        return retry(ticket, words)
+    }
+
+    private fun retry(ticket: Turn<T>, words: String): UserLookup<T>? {
+        if (closed || phase != WorkflowPhase.IDLE || open != null) return null
         missed = null
+        emptied = null
         val now = clock()
         if (waiting || !current(ticket) || missedAt < 0 || now < missedAt || now - missedAt >= limits.ttlMs) return null
         session.clear()
-        val next = begin(ticket.input) ?: return null
+        val next = begin(ticket.input.copy(words = words)) ?: return null
         manualTurn = next
         return UserLookup(next)
     }

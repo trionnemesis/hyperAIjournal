@@ -2,9 +2,9 @@
 
 Android 的台灣繁體中文私人日記。可以直接書寫、離線口述、查詢日記或使用選配的 Live 語音對話。日記儲存為 Obsidian 可讀的 Markdown，長期記憶卡在手機另行加密。
 
-**1.8.0 個人測試版** · Android 12 以上、arm64-v8a。PoC 使用本機測試簽章，僅供個人測試。不同電腦的測試簽章通常不同，避免為換簽章直接移除含有記憶的安裝。
+**1.9.0 個人測試版** · Android 12 以上、arm64-v8a。PoC 使用本機測試簽章，僅供個人測試。不同電腦的測試簽章通常不同，避免為換簽章直接移除含有記憶的安裝。
 
-**1.8 Memory Intelligence**　忘了自己常用哪本筆記本，直接說「我想不起來我慣用的筆記本」，再問「還有別的嗎？」。想讓手機在聊天時順帶提醒，可以為這通開啟情境提醒。一般卡只在手機比對，仍需逐筆同意才能交給 Live。詳見[實機結果與未命中題目](docs/SDD-180.md#實測結果)。
+**1.9 Memory Learning & Personalization**　店名、暱稱這類自己的詞常被聽成同音的常用字。查不到時，手機會問「你是說霧嶼嗎？」，點「是」就用正確的詞再查一次。確認過兩次並通過手機上的影子比對後，下次直接找對，不用再點。學錯時點「不是這個詞」即停用。詳見[實機結果與限制](docs/SDD-190.md#實測結果)。
 
 ## 使用方式
 
@@ -50,6 +50,15 @@ Android 的台灣繁體中文私人日記。可以直接書寫、離線口述、
 
 一通最多嘗試兩次，至少相隔 30 秒。相同主題不重複提示，關閉後重開不會重置額度。沒有符合的記憶不會出聲。提醒不會另外打開麥克風、呼叫付費分類或更改日記。**Live 連線期間的送音與計費仍照常。** 若想看嘗試和實際顯示幾次，結束後展開草稿的「查看本通處理紀錄」。
 
+### 教手機認得你的詞
+
+1. 在 Live 問「我的霧嶼放在哪裡」，字幕若寫成「物語」而查不到，手機會問「你是說霧嶼嗎？」。點「是」只會在手機多查一次，不代表同意分享。**詢問會在畫面上露出卡片或日記中的那個詞。**
+2. 點「記住」後，這個詞先進入試用，下次仍會先問。第二次確認並通過手機上的影子比對才會直接使用。在「問我的日記」或暫停校對時把同音字改對再送出，也能學。
+3. 直接使用時會標示「聽成「物語」，已用「霧嶼」查」。點「不是這個詞」立即停用。記錄裡真的寫著「物語」時，一律照原字查。
+4. 從「我的長期記憶」點「個人詞彙」，可以檢視、停用、重新試用、刪除或全部清除。「自動記住我的更正」預設關閉。
+
+個人詞彙依日記資料夾加密存放，最多 200 個，只記同音的詞與確認次數，不存問題或錄音，不進備份，也不傳給 Live。字幕與日記不會被自動改寫。口述後若出現已學會的詞，會提供一按替換。
+
 ### 自動搜尋範圍與本通分享紀錄
 
 可在「聊一聊」的「自動搜尋範圍」勾選一般記憶卡、日記摘要、日記下一步。預設三項開啟，可全部關閉。連線前會列出這通的搜尋範圍。關閉自動搜尋後仍能暫停送音手動挑選。查日記時手機仍會核對隱藏和保護規則，所有分享都要逐筆確認。
@@ -58,7 +67,7 @@ Android 的台灣繁體中文私人日記。可以直接書寫、離線口述、
 
 ### 將記憶流程帶到另一個專案
 
-[獨立 Kotlin/JVM 模組](memory-core/README.md) 提供可插拔的 Agent Skills 與具型別的 Tool Registry。`WorkflowEngine` 統一處理追問、預覽、單次授權、重驗和回執，`PolicyEngine` 控制讀取範圍與交付額度，`snapshot()` 提供不含原文的階段、停止原因與耗時。`SemanticRouter` 根據語意分數及線索分流，`AdaptiveWorkflow` 選擇本輪工作，`ReminderWindow` 限制每通提醒次數，`RetrievalQuality` 計算有標記來源的排序表現，`ContinuousEvaluation` 逐題核對退步，沿用 `DecisionApproval` 逐次確認付費分類。工具與權限由宿主明確註冊，僅允許已審查且一同編譯的程式碼。資料來源和傳輸由宿主接入。只測核心可以跳過 Android SDK、模型和雲端設定。以下第一條命令執行虛構日記及設備交接的 176 組回放、120 筆意圖評測與 32 組排序評測，第二條在完整建置環境產生可攜 ZIP。
+[獨立 Kotlin/JVM 模組](memory-core/README.md) 提供可插拔的 Agent Skills 與具型別的 Tool Registry。`WorkflowEngine` 統一處理追問、預覽、單次授權、重驗和回執，`PolicyEngine` 控制讀取範圍與交付額度，`snapshot()` 提供不含原文的階段、停止原因與耗時。`SemanticRouter` 根據語意分數及線索分流，`AdaptiveWorkflow` 選擇本輪工作，`ReminderWindow` 限制每通提醒次數，`RetrievalQuality` 計算有標記來源的排序表現，`PersonalVocabulary` 管理詞彙的試用、生效與停用，`ShadowEvaluation` 在套用前比較改寫前後的結果，`ContinuousEvaluation` 逐題核對退步，沿用 `DecisionApproval` 逐次確認付費分類。工具與權限由宿主明確註冊，僅允許已審查且一同編譯的程式碼。資料來源和傳輸由宿主接入。只測核心可以跳過 Android SDK、模型和雲端設定。以下第一條命令執行虛構日記及設備交接的 200 組回放、120 筆意圖評測與 32 組排序評測，第二條在完整建置環境產生可攜 ZIP。
 
 ```powershell
 .\gradlew.bat -p memory-core check jar sourcesJar
@@ -98,4 +107,4 @@ macOS 或 Linux 使用 ./gradlew。模型下載是獨立、明確執行的建置
 
 權重不隨原始碼發布。[下載腳本](scripts/prepare-assets.mjs) 固定模型版本並核對 SHA-256。來源包括 [BGE](https://huggingface.co/BAAI/bge-small-zh-v1.5)、[Xenova ONNX](https://huggingface.co/Xenova/bge-small-zh-v1.5)、[Zipformer](https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16) 和 [MeloTTS](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en)。相關第三方聲明保留於 app/src/main/assets。使用或散布前請核對各模型及相依套件條款。
 
-[1.8 設計決策與驗收](docs/SDD-180.md) · [1.7 設計決策與驗收](docs/SDD-170.md) · [1.6 設計決策與驗收](docs/SDD-160.md) · [1.5 設計決策與驗收](docs/SDD-150.md) · [1.4 設計決策與驗收](docs/SDD-140.md) · [1.3 設計決策與驗收](docs/SDD-130.md) · [1.2 設計決策與驗收](docs/SDD-120.md) · [1.1 設計決策與驗收](docs/SDD-110.md) · [1.0 設計決策與驗收](docs/SDD-100.md)
+[1.9 設計決策與驗收](docs/SDD-190.md) · [1.8 設計決策與驗收](docs/SDD-180.md) · [1.7 設計決策與驗收](docs/SDD-170.md) · [1.6 設計決策與驗收](docs/SDD-160.md) · [1.5 設計決策與驗收](docs/SDD-150.md) · [1.4 設計決策與驗收](docs/SDD-140.md) · [1.3 設計決策與驗收](docs/SDD-130.md) · [1.2 設計決策與驗收](docs/SDD-120.md) · [1.1 設計決策與驗收](docs/SDD-110.md) · [1.0 設計決策與驗收](docs/SDD-100.md)

@@ -9,6 +9,9 @@ import android.text.InputFilter
 import android.view.*
 import android.view.inputmethod.EditorInfo
 import android.widget.*
+import tw.daybook.memory.LearnedTerm
+import tw.daybook.memory.PersonalVocabulary
+import tw.daybook.memory.TermState
 import kotlinx.coroutines.*
 import java.time.LocalDate
 
@@ -41,6 +44,57 @@ internal class RecallActivity:PrivatePage() {
     private var releaseTimer:Job?=null
     private var reading:VoiceReading?=null
     private var comparison:String?=null
+    private var personalized=emptyList<LearnedTerm>()
+    private lateinit var lessonBox:LinearLayout
+    /** Visible draft only. The recognizer text stays available and nothing is sent. */
+    private suspend fun personalize(result:VoiceReading):Pair<VoiceReading,List<LearnedTerm>> = withContext(Dispatchers.IO){
+        val target=folder ?: return@withContext result to emptyList()
+        val words=WordStore(applicationContext,target.toString()).readOrEmpty()
+        if(words.terms.none {it.state==TermState.ACTIVE})return@withContext result to emptyList()
+        // A word that really appears in the records stays as heard, the same rule as Live.
+        val written=try{
+            vault.memory(target).notes.map {NoteSearch.normalize(it.text)}+
+                CardStore(applicationContext,target.toString()).read().rows.map {Sounds.plain(it.body)}
+        }catch(e:CancellationException){throw e}catch(_:Exception){return@withContext result to emptyList()}
+        val rewrite=words.rewrite(result.draft,TermState.ACTIVE){heard->written.any {heard in it}}
+            ?: return@withContext result to emptyList()
+        result.copy(draft=rewrite.text) to rewrite.terms
+    }
+    private fun changeWords(action:(PersonalVocabulary)->PersonalVocabulary,message:String){
+        val target=folder ?: return
+        scope.launch {
+            val ok=withContext(Dispatchers.IO){runCatching {WordStore(applicationContext,target.toString()).update(action)}.isSuccess}
+            status.text=if(ok)message else "詞彙沒有更新，請稍後在個人詞彙頁核對。"
+        }
+    }
+    private fun offerLesson(heard:String,asked:String,turn:RecallTurn){
+        val target=folder ?: return
+        scope.launch {
+            val (pair,words)=withContext(Dispatchers.IO){
+                runCatching {
+                    Sounds.load(applicationContext).lesson(heard,asked,turn.answers.map {Sounds.plain(it.quote)}) to
+                        WordStore(applicationContext,target.toString()).read()
+                }.getOrNull()
+            } ?: return@launch
+            if(pair==null || !resumed || folder!=vault.tree || turns.lastOrNull()!==turn)return@launch
+            val known=words.find(pair.heard)?.takeIf {it.meant==pair.meant}
+            if(known?.state==TermState.ACTIVE)return@launch
+            fun store(){
+                lessonBox.removeAllViews()
+                scope.launch {
+                    val message=withContext(Dispatchers.IO){
+                        runCatching {WordLearning.describe(WordLearning.confirm(applicationContext,vault,target,pair))}
+                            .getOrDefault("詞彙沒有更新，請稍後在個人詞彙頁核對。")
+                    }
+                    lessonBox.removeAllViews()
+                    lessonBox.add(label(message,13,teal))
+                }
+            }
+            if(known?.state==TermState.TRIAL || words.automatic)return@launch store()
+            lessonBox.removeAllViews()
+            lessonBox.add(secondary("記住「${pair.heard}」是「${pair.meant}」"){if(!working)store()})
+        }
+    }
     private lateinit var proof:LinearLayout
     private var decodeMillis=0L
     private var recorder:OfflineMic?=null
@@ -97,6 +151,7 @@ internal class RecallActivity:PrivatePage() {
     private fun clearReading(){
         reading=null
         comparison=null
+        personalized=emptyList()
         decodeMillis=0L
         showReading()
     }
@@ -114,8 +169,14 @@ internal class RecallActivity:PrivatePage() {
         if(result.recovered)proof.add(label("音節不確定，請特別核對人名、日期和否定詞。",13,clay),top=6)
         if(result.changed && pending==result.draft){
             proof.add(label("原辨識　"+result.original,14,muted),top=6)
-            proof.add(link("還原原辨識"){
-                if(!working && pending==result.draft)putReading(result.copy(draft=result.original))
+            val own=personalized
+            if(own.isNotEmpty())proof.add(label("已套用個人詞彙　"+own.joinToString("、"){"${it.heard} → ${it.meant}"},13,teal),top=4)
+            proof.add(link(if(own.isEmpty())"還原原辨識" else "不是這個詞，還原並停用"){
+                if(!working && pending==result.draft){
+                    personalized=emptyList()
+                    putReading(result.copy(draft=result.original))
+                    if(own.isNotEmpty())changeWords({words->own.fold(words){all,term->all.reject(term.heard)}},"已還原，並停用這個詞。")
+                }
             })
         }
         if(result.options.isNotEmpty() && pending==result.original && !result.changed){
@@ -199,7 +260,7 @@ internal class RecallActivity:PrivatePage() {
         bottom()
         work=scope.launch {
             try{
-                val (question,time)=withContext(Dispatchers.IO){
+                val (reading,time)=withContext(Dispatchers.IO){
                     val bytes=mic.capture(applicationContext){sec,_->
                         status.post {if(recorder===mic && voicing)status.text=getString(R.string.voice_listening,sec)}
                     }
@@ -213,9 +274,11 @@ internal class RecallActivity:PrivatePage() {
                         speech.reading(bytes) to (SystemClock.elapsedRealtime()-(stoppedAt.takeIf {it>0L} ?: start))
                     }finally{bytes.fill(0)}
                 }
+                val (question,own)=personalize(reading)
                 ensureActive()
                 if(!resumed || !hasWindowFocus())throw CancellationException()
                 decodeMillis=time
+                personalized=own
                 putReading(question)
                 bottom()
                 status.text=getString(R.string.voice_review,time/1000.0)
@@ -386,6 +449,8 @@ internal class RecallActivity:PrivatePage() {
         }.apply{visibility=View.GONE}
         stack.add(stopRecording,50,top=4)
         stack.add(cancel,48)
+        lessonBox=Column()
+        stack.add(lessonBox,top=4)
         hints=LinearLayout(this)
         stack.add(hints,top=8)
         val compose=card()
@@ -501,6 +566,7 @@ internal class RecallActivity:PrivatePage() {
         turns.clear()
         turnTimes.clear()
         clearReading()
+        if(::lessonBox.isInitialized)lessonBox.removeAllViews()
         topics=emptyList()
         input.setText("")
         dismissKeyboard()
@@ -561,6 +627,8 @@ internal class RecallActivity:PrivatePage() {
         val current=LocalDate.now()
         val previous=turns.toList()
         val spoken=reading!=null
+        val heard=reading?.original
+        lessonBox.removeAllViews()
         val useGraph=graphMode || GraphAgent.relatedQuestion(text)
         val history=useGraph || hasHistory()
         val selected=folder
@@ -604,6 +672,7 @@ internal class RecallActivity:PrivatePage() {
                 input.setText("")
                 status.text=""
                 render()
+                if(heard!=null)offerLesson(heard,text,result)
                 val lastQuestion=messages.getChildAt(messages.childCount-2)
                 scroll.post {scroll.scrollTo(0,((messages.parent as View).top+messages.top+lastQuestion.top-dp(8)).coerceAtLeast(0))}
             }catch(e:Exception){

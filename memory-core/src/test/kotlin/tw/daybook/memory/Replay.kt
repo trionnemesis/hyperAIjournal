@@ -68,18 +68,22 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
     // The script controls the host fixture, never a string-to-function loader.
     private suspend fun lookup(action:String):String {
         if(action=="REPLACE")agent.clear()
-        val current=if(action=="REDISPATCH")checkNotNull(turn) else {
+        val current=if(action=="REDISPATCH")checkNotNull(turn) else if(action.startsWith("CORRECT")){
+            agent.requestCorrection(checkNotNull(turn),"更正後的問題")?.turn ?: return "blocked"
+        }else {
             val user=Utterance(++count,if(action=="MORE")"還有嗎" else fixture.question)
             agent.begin(user) ?: return "blocked"
         }
         turn=current
-        access=when(action){"PRIVATE"->Access.MANUAL;"LOCAL"->Access.LOCAL;else->Access.GENERAL}
+        access=when(action){"PRIVATE","CORRECT_PRIVATE"->Access.MANUAL;"LOCAL"->Access.LOCAL;else->Access.GENERAL}
         val key=fixture.name+".read"
         val primary=ReadTool<String,T>(key,{it.isNotBlank()}){ _,previous->
             reads++
             if(action=="FAIL")error("synthetic failure")
             if(action=="LATE_ASK")now+=5_000
             if(action=="INTERRUPT")agent.clear()
+            if(action=="EMPTY_ASK" || action=="CORRECT_EMPTY")return@ReadTool null
+            if(action.startsWith("CORRECT"))check(previous==null)
             val follow=action=="MORE" || action=="ROUTE_NEXT"
             if(follow && previous==null)return@ReadTool null
             item=when{
@@ -204,7 +208,7 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             "PATH"->return checkNotNull(lastPath).name.lowercase()
             "ASK","MORE","PRIVATE","LOCAL","LATE_ASK","INTERRUPT","REDISPATCH","REPLACE",
             "MISSING","SPOOF","CROSS","INVALID","NO_INTENT","AMBIGUOUS","DISABLED","FAIL",
-            "LATE_ROUTE","REROUTE"->return lookup(action)
+            "LATE_ROUTE","REROUTE","EMPTY_ASK","CORRECT","CORRECT_EMPTY","CORRECT_PRIVATE"->return lookup(action)
             "OLDER"->return if(agent.begin(Utterance(count-1,"late"))==null)"ignored" else "extra"
             "REPEAT"->return if(agent.begin(checkNotNull(turn).input)==null)"ignored" else "extra"
             "ASSISTANT"->return if(agent.begin(Utterance(22,fixture.question,Speaker.ASSISTANT))==null)"ignored" else "extra"
@@ -295,13 +299,14 @@ object Replay {
     internal fun run(rows:List<String>):List<String> {
         checkFrozen(rows.take(76),"c9f16b23e2fd6ecfc727960719cefa7871a65ea79c3cbd214c8d70daaac0fd6e")
         checkFrozen(rows.take(88),"e2b29c38d89e6cce2bab911862d281facef1f1e35d23a2b922e35f69edc64d90")
+        checkFrozen(rows.take(100),"a5c9da4a62ccfb10925676ef86b8a1d8e56c7f02e057a4c6ed1c3b90ab5e1972")
         val ids=mutableSetOf<String>()
         return rows.flatMap { line->
             val (id,budget,script)=line.split(" | ").also {require(it.size==3)}
             require(id.matches(Regex("[a-z_]+")) && ids.add(id))
             val steps=script.split(' ')
             listOf(Playback(journal).run(id,budget,steps),Playback(handover).run(id,budget,steps))
-        }.also {check(ids.size>=88)}
+        }.also {check(ids.size>=100)}
     }
     @JvmStatic fun main(args:Array<String>){
         val file=File(args.single(),"reports/replay/summary.json")
@@ -320,11 +325,11 @@ object Replay {
 class ReplayTest {
     @Test fun newScriptsAppendWithoutWeakeningReleasedCases(){
         val old=checkNotNull(javaClass.getResourceAsStream("/replay.txt")).bufferedReader().use { it.readLines() }
-            .map{it.trim()}.filter{it.isNotEmpty() && !it.startsWith('#')}.take(88)
+            .map{it.trim()}.filter{it.isNotEmpty() && !it.startsWith('#')}.take(100)
         val extension="extra_review | 1/1 | OPT_IN=on HINT_ONE=fact PREVIEW=open CONFIRM=issued ACK=received CLOSE=closed"
         val runs=Replay.run(old+extension)
-        check(runs.size==178 && runs.takeLast(2).all { "\"case\":\"extra_review\"" in it })
-        val edited=old.toMutableList().apply { this[87]=extension }
+        check(runs.size==202 && runs.takeLast(2).all { "\"case\":\"extra_review\"" in it })
+        val edited=old.toMutableList().apply { this[99]=extension }
         val invalid=runCatching { Replay.run(edited) }
         check(invalid.exceptionOrNull()?.message=="Frozen evaluation input changed")
     }
@@ -335,7 +340,7 @@ class ReplayTest {
     }
     @Test fun repeatableAndNoPayloadInReport(){
         val first=Replay.run()
-        check(first==Replay.run() && first.size>=176)
+        check(first==Replay.run() && first.size>=200)
         check(first.none{it.contains("烏龍茶") || it.contains("風扇") || it.contains("還有嗎")})
     }
 }

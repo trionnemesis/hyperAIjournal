@@ -1,4 +1,4 @@
-# memory-core 1.8.0
+# memory-core 1.9.0
 
 這是獨立的 Kotlin/JVM 模組。每段對話各建立一個 `WorkflowEngine<T>`，它用 1.4 的 `ToolRegistry` 規劃與執行工具，沿用 1.3 的 `MemorySession` 處理追問、單筆授權與回執。`PolicyEngine` 限制可讀取的資料與交付額度，`snapshot()` 提供有限的觀測紀錄。正式程式只依賴 JVM 和 Kotlin 標準庫。
 
@@ -11,7 +11,7 @@
 .\gradlew.bat :memory-core:portableZip
 ```
 
-第二條會用完整專案的建置環境，輸出 `memory-core/build/distributions/memory-core-1.8.0.zip`。封裝清單只含此模組的原始碼、測試、規格、說明、根目錄的 Gradle Wrapper，以及 `prebuilt/` 中的 JAR、原始碼 JAR 和虛構回放報告。報告可重新產生。解壓後進入 `memory-core-1.8.0` 執行下列命令。
+第二條會用完整專案的建置環境，輸出 `memory-core/build/distributions/memory-core-1.9.0.zip`。封裝清單只含此模組的原始碼、測試、規格、說明、根目錄的 Gradle Wrapper，以及 `prebuilt/` 中的 JAR、原始碼 JAR 和虛構回放報告。報告可重新產生。解壓後進入 `memory-core-1.9.0` 執行下列命令。
 
 ```powershell
 .\gradlew.bat check jar sourcesJar
@@ -40,7 +40,7 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 
 ## 移植到下一個專案
 
-可直接引用 `prebuilt/memory-core-1.8.0.jar` 及相容的 Kotlin 標準庫，或引用 Gradle JVM 模組。完整、可執行的設備交接範例在 [Example.kt](src/test/kotlin/example/Example.kt)。舊專案仍可使用原本的 `MemorySession` 和 `ToolRegistry.dispatch`。要啟用政策和流程紀錄時，請把所有自動與手動交付集中到同一個 [WorkflowEngine](src/main/kotlin/tw/daybook/memory/WorkflowEngine.kt)。
+可直接引用 `prebuilt/memory-core-1.9.0.jar` 及相容的 Kotlin 標準庫，或引用 Gradle JVM 模組。完整、可執行的設備交接範例在 [Example.kt](src/test/kotlin/example/Example.kt)。舊專案仍可使用原本的 `MemorySession` 和 `ToolRegistry.dispatch`。要啟用政策和流程紀錄時，請把所有自動與手動交付集中到同一個 [WorkflowEngine](src/main/kotlin/tw/daybook/memory/WorkflowEngine.kt)。
 
 1. 選定不可變的領域型別 `T`，例如 `WorkOrder`。建立工具與註冊表，接入自己的資料讀取器。
 2. 建立 [PolicyEngine](src/main/kotlin/tw/daybook/memory/PolicyEngine.kt)。預設拒絕，只有註冊表與政策同時允許的組合能讀取。指定 `maxReads` 與 `maxDeliveries`。允許手動查詢或暫停後選私人資料時，分別設定 `manual` 和 `privateSelection`。只有 `inlineTools` 中的一般資料工具可直接在安全畫面預覽。分享文字上限可縮短，不能超過 120 個 UTF-16 單位。
@@ -106,6 +106,14 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 
 若未匹配且工具呼叫為零，宿主可在核對資料類型及權限後提供本機補查。只有本人針對同一句點選後才呼叫 `flow.requestLocal(turn)`。它回傳一次性的 `UserLookup` 或空值。把新憑據的 `turn` 送回同一個 `flow.dispatch`，重新核對問題、工具與可用來源，不再執行意圖分類。關閉、撤銷、過期、已讀取或換題後不得用舊憑據。補查仍計入讀取額度，分享另需預覽、確認與回執。
 
+## 1.9 的個人詞彙與影子評測
+
+`PersonalVocabulary` 保存「聽成」與「應為」的對應。`confirm` 只應在使用者明確表示是哪個詞時呼叫，不可用同意分享或停留時間代替。累計兩次確認且 `replayPassed` 為真才生效，生效詞被 `reject` 一次就停用。`rewrite` 只回傳搜尋用的副本，來源真的含有原字時由宿主的 `attested` 擋下。發音判斷、加密存放與畫面由宿主負責。
+
+`ShadowEvaluation.replay` 以可查來源本身產生正反例，沿用 `RetrievalQuality` 判斷是否有遺失或誤推。`compare` 只傳回相同、補回、改變或遺失，供 `ShadowTally` 累計，不含原文。
+
+查無結果後，只有使用者點按才能呼叫 `WorkflowEngine.requestCorrection(ticket, words)`。它會傳回新的 ticket，每輪一次，沿用原本的政策、讀取額度與逐筆同意。舊 ticket 隨即失效。
+
 ## 1.8 的口語分流與提醒
 
 [SemanticRouter 和 ReminderWindow](src/main/kotlin/tw/daybook/memory/Intelligence.kt) 可獨立使用。前者接收宿主已檢查過的意圖、資源狀態與線索，後者限制打斷使用者的頻率。核心不含中文語法、錄音、資料庫、排程器或網路呼叫。
@@ -138,6 +146,8 @@ extra_review | 1/1 | OPT_IN=on HINT_ONE=fact PREVIEW=open CONFIRM=issued ACK=rec
 
 1.8 的 [intelligence-180.txt](src/test/resources/intelligence-180.txt) 保留 1.7 與 1.8 在同一裝置的配對結果。`I` 列只帶序號、標記、相似度和分流。`R` 列用該題陣列中從零起算的來源編號表示排序與實際工作流程的首筆，`-` 表示空排序，`-1` 表示無正解或無傳回，`-2` 表示此欄不適用。報告中的 `past` 和 `spoken` 共 120 筆，`cards` 和 `diary` 共 32 題。重播分數不會啟動 Android 模型。
 
+1.9 的 [personal-190.txt](src/test/resources/personal-190.txt) 是實機上 84 筆虛構題的結果。`W` 列為套用前後的首筆與是否生效，`A` 列為詢問結果（1 問對詞、0 未詢問、-1 問錯詞），`E` 列為更正是否被學習。
+
 [RetrievalQuality](src/main/kotlin/tw/daybook/memory/RetrievalQuality.kt) 接受依題號對齊的 `RankedResult`。第一名從 1 起算，0 代表前三名沒找到。有正解的問題計算首筆正確、前三名命中和平均倒數名次，無解問題則單獨計算誤推薦。比較會拒絕遺失舊首筆或前三名命中、新增誤推薦及倒數名次總分下降。例子中的 `liveCards` 包含意圖判斷，只衡量真正交給預覽的首筆。它和固定來源下的排序分開報告。
 
 ## 回放評測
@@ -148,4 +158,4 @@ extra_review | 1/1 | OPT_IN=on HINT_ONE=fact PREVIEW=open CONFIRM=issued ACK=rec
 cancel | 1/1 | ASK=match PREVIEW=open CANCEL=cancelled CONFIRM=blocked PREVIEW=open CONFIRM=issued ACK=received
 ```
 
-每行依序是匿名案例代號、預期的檢索回呼與重驗回呼次數、預期每個事件的結果。這一列表示第一次取消後使用舊預覽確認會遭拒，再次預覽並同意才交付一筆。即使最後回答相同，多呼叫一次也算失敗。每次執行使用虛構時鐘、記憶與回執。檢查 `check` 成功、`complete=true` 及預期案例數，避免誤讀舊報告。1.8.0 保留前版 76 組腳本，再加 12 組情境提醒。88 組腳本各跑日記與設備交接，合計 176 組。報告只寫固定案例代號和執行統計，不回放真實錄音或私人日記。
+每行依序是匿名案例代號、預期的檢索回呼與重驗回呼次數、預期每個事件的結果。這一列表示第一次取消後使用舊預覽確認會遭拒，再次預覽並同意才交付一筆。即使最後回答相同，多呼叫一次也算失敗。每次執行使用虛構時鐘、記憶與回執。檢查 `check` 成功、`complete=true` 及預期案例數，避免誤讀舊報告。1.9.0 保留前版 88 組腳本，再加 12 組更正後重查。100 組腳本各跑日記與設備交接，合計 200 組。報告只寫固定案例代號和執行統計，不回放真實錄音或私人日記。

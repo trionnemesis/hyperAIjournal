@@ -5,6 +5,7 @@ import tw.daybook.memory.RecallPath
 import tw.daybook.memory.WorkflowTask
 import tw.daybook.memory.StopReason
 import tw.daybook.memory.WorkflowReport
+import tw.daybook.memory.ShadowOutcome
 
 /** A call takes a snapshot of the scopes the user saw at startup. */
 internal object LiveHarness {
@@ -65,6 +66,16 @@ internal class CallPaths {
     private val counts=IntArray(RecallPath.entries.size)
     private val tasks=IntArray(WorkflowTask.entries.size)
     private var manualReads=0
+    private val shadow=tw.daybook.memory.ShadowTally()
+    private var applied=0
+    private var asked=0
+    private var corrected=0
+    fun corrected(){corrected++}
+    fun words(trace:WordTrace){
+        trace.shadow?.let(shadow::record)
+        if(trace.applied!=null)applied++
+    }
+    fun asked(){asked++}
     fun assisted(){manualReads++}
     private val diagnostics=IntArray(DecisionReason.entries.size)
     fun visit(task:WorkflowTask){tasks[task.ordinal]++}
@@ -79,6 +90,8 @@ internal class CallPaths {
         appendLine("傾聽 ${get(WorkflowTask.LISTEN)}、提醒草稿 ${get(WorkflowTask.DRAFT)}、釐清 ${get(WorkflowTask.CLARIFY)}、停止 ${get(WorkflowTask.STOP)}。")
         appendLine("主動補查 $manualReads 次。")
         appendLine("情境提醒　嘗試 $reminders 次、顯示 $shown 次。")
+        appendLine("個人詞彙　套用 $applied 次、詢問 $asked 次、更正後重查 $corrected 次。")
+        appendLine("影子比對　${shadow.total} 次，補回 ${shadow[ShadowOutcome.RECOVERED]}、改變 ${shadow[ShadowOutcome.CHANGED]}、遺失 ${shadow[ShadowOutcome.LOST]}。")
         append("付費分類請求 $attempts 次。")
         val reasons=DecisionReason.entries.filter{diagnostics[it.ordinal]>0}
         if(reasons.isNotEmpty())append("\n分類結果　"+reasons.joinToString("、"){"${it.title} ${diagnostics[it.ordinal]}"})

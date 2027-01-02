@@ -9,7 +9,7 @@ apply plugin: 'java-library'
 apply plugin: 'org.jetbrains.kotlin.jvm'
 
 group = 'tw.daybook'
-version = '1.8.0'
+version = '1.9.0'
 
 // Optional ASCII-only output path for Gradle test workers on Windows.
 if (System.getenv('MEMORY_CORE_BUILD_DIR')) {
@@ -64,6 +64,9 @@ tasks.register('portableZip', Zip) {
                    'src/main/kotlin/tw/daybook/memory/ContinuousEvaluation.kt',
                    'src/main/kotlin/tw/daybook/memory/Intelligence.kt',
                    'src/main/kotlin/tw/daybook/memory/RetrievalQuality.kt',
+                   'src/main/kotlin/tw/daybook/memory/PersonalVocabulary.kt',
+                   'src/main/kotlin/tw/daybook/memory/ShadowEvaluation.kt',
+                   'src/test/kotlin/tw/daybook/memory/PersonalizationTest.kt',
                    'src/test/kotlin/tw/daybook/memory/IntelligenceTest.kt',
                    'src/test/kotlin/tw/daybook/memory/AdaptiveWorkflowTest.kt',
                    'src/test/kotlin/tw/daybook/memory/ContinuousReplay.kt',

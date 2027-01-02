@@ -24,7 +24,7 @@ foreach($variant in @('poc','lab','debug')){
     if($LASTEXITCODE){throw 'Alignment error'}
     $manifest=(& "$tools\aapt2.exe" dump xmltree $apk --file AndroidManifest.xml) -join [Environment]::NewLine
     if($LASTEXITCODE -or !$manifest.Contains('package="'+$pkg+'"') -or
-        $manifest -notmatch 'versionName[^\n]*="1\.8\.0"' -or $manifest -notmatch 'versionCode[^\n]+=20\b' -or
+        $manifest -notmatch 'versionName[^\n]*="1\.9\.0"' -or $manifest -notmatch 'versionCode[^\n]+=21\b' -or
         $manifest -notmatch 'android:allowBackup[^=]+=false'){throw 'Wrong manifest or backup enabled'}
     $permissions=@(& "$tools\aapt2.exe" dump permissions $apk | Where-Object {$_ -match '^uses-permission:'})
     if($LASTEXITCODE){throw 'Unable to inspect permissions'}
@@ -33,7 +33,7 @@ foreach($variant in @('poc','lab','debug')){
     if($variant -ne 'lab'){$expected+='android.permission.INTERNET'}
     $want=@($expected|ForEach-Object {"uses-permission: name='$_'"})
     if(Compare-Object $want $permissions -CaseSensitive){throw "Unexpected permissions in $variant"}
-    foreach($name in @('MemoryActivity','RecallActivity','WeekActivity','MonthActivity','PersonalActivity','CardsActivity','BackupActivity')){
+    foreach($name in @('MemoryActivity','RecallActivity','WeekActivity','MonthActivity','PersonalActivity','CardsActivity','WordsActivity','BackupActivity')){
         if($manifest -notmatch ('tw\.daybook\.pocket\.'+$name+'[^\n]*\r?\n[^\n]+exported[^=]+=false')){
             throw "Non-private activity $name"
         }
@@ -72,7 +72,7 @@ foreach($variant in @('poc','lab','debug')){
         }
         $unexpected=@($zip.Entries | Where-Object {
             $_.FullName -match '\.(litertlm|pem|jks|p12|wav|pcm|dbf|jsonl|keystore|env)$|^lib/(?!arm64-v8a/)' -or
-            $_.FullName -match '(^|/)(intelligence-180\.txt|evaluation-170\.txt|intent-scores\.txt|replay\.txt|summary\.json)$'
+            $_.FullName -match '(^|/)(personal-190\.txt|intelligence-180\.txt|evaluation-170\.txt|intent-scores\.txt|replay\.txt|summary\.json)$'
         })
         if($unexpected.Count){throw 'Unexpected packaged content'}
         # A source-set mistake can include test classes in a release without a manifest change.
@@ -82,7 +82,7 @@ foreach($variant in @('poc','lab','debug')){
         foreach($entry in $dex){
             $reader=[IO.StreamReader]::new($entry.Open(),[Text.Encoding]::UTF8)
             try{$body=$reader.ReadToEnd()}finally{$reader.Dispose()}
-            if($body.Contains('/IntelligenceCases;') -or $body.Contains('我一時想不起來我平常喝的茶')){$intelligence=$true}
+            if($body.Contains('/PersonalCases;') -or $body.Contains('/IntelligenceCases;') -or $body.Contains('我一時想不起來我平常喝的茶')){$intelligence=$true}
             if($body.Contains('/Challenge170;') -or $body.Contains('我想不起來我最愛喝的果汁')){$challenge=$true}
             $body=$null
         }

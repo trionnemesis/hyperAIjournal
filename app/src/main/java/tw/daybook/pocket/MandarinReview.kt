@@ -11,7 +11,7 @@ internal class MandarinReview(private val lex:MeloLexicon,private val simplify:(
     companion object {
         private val names=Regex("叫做|叫作|名字|叫我|朋友叫|他叫|她叫|叫他|叫她|人名|姓氏|姓名|名叫|暱稱|帳號|電話|密碼|身分證|地址|代號|網址|[a-zA-Z@#]")
         private val people=Regex("先生|小姐|女士|醫師|老師|同學|經理|主任|醫生|阿姨|爺爺|奶奶")
-        private val fixed="不沒無否未非別勿禁止只再改撤零〇一二兩三四五六七八九十百千萬年月日週周天星期禮拜昨今後前早晚時點分秒去有在嗎誰他她它的和跟了"
+        internal const val fixed="不沒無否未非別勿禁止只再改撤零〇一二兩三四五六七八九十百千萬年月日週周天星期禮拜昨今後前早晚時點分秒去有在嗎誰他她它的和跟了"
         private val week=Regex("""([上本下這每])周(?!先生|小姐|女士|老師|醫師|主任|同學|董|家|姓)|周末""")
         private val animal=Regex("""([一二兩三四五六七八九十百幾\d])只(?=白鷺鷥|貓|狗|鳥|兔|魚鷹|蝴蝶|麻雀|小狗|小貓|小鳥|老鷹|松鼠|鴨)""")
         private const val radius=9

@@ -21,7 +21,9 @@ internal object CardRanking {
     fun focus(text:String)=filler.replace(canonical(text),"").replaceFirst(verb,"").trim()
     private fun terms(text:String)=NoteSearch.anchors(text)-weak
 
-    fun rank(rows:List<Confirmed>,query:String,day:LocalDate,reminder:Boolean=false):List<Confirmed> {
+    /** Names are the user's own confirmed words in this question. One is enough to name the topic. */
+    fun rank(rows:List<Confirmed>,query:String,day:LocalDate,reminder:Boolean=false,
+             names:List<String> = emptyList()):List<Confirmed> {
         val subject=focus(query.takeLast(160))
         val anchors=terms(subject)
         if(anchors.isEmpty())return emptyList()
@@ -31,14 +33,15 @@ internal object CardRanking {
             val body=canonical(card.body)
             if(negative.containsMatchIn(body) || LiveIntent.protectedText(card.body,body))return@mapNotNull null
             val whole=subject in body
+            val named=names.any {it in query && it in body}
             val shared=anchors.intersect(terms(body))
-            if(shared.isEmpty() || reminder && !whole)return@mapNotNull null
-            if(!whole && shared.size*3<anchors.size)return@mapNotNull null
-            Triple(card,whole,shared)
+            if(!named && shared.isEmpty() || reminder && !whole)return@mapNotNull null
+            if(!whole && !named && shared.size*3<anchors.size)return@mapNotNull null
+            Triple(card,(if(whole)100_000 else 0)+(if(named)50_000 else 0),shared)
         }
         val frequency=matches.flatMap {it.third}.groupingBy {it}.eachCount()
-        return matches.sortedByDescending { (_,whole,matched)->
-            (if(whole)100_000 else 0) + matched.sumOf { 1000 + 500/frequency.getValue(it) }
+        return matches.sortedByDescending { (_,topic,matched)->
+            topic + matched.sumOf { 1000 + 500/frequency.getValue(it) }
         }.take(3).map {it.first}
     }
 }

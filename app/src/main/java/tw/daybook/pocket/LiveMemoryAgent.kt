@@ -5,6 +5,11 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import tw.daybook.memory.AgentSkill
+import tw.daybook.memory.LearnedTerm
+import tw.daybook.memory.PersonalVocabulary
+import tw.daybook.memory.ShadowEvaluation
+import tw.daybook.memory.ShadowOutcome
+import tw.daybook.memory.TermState
 import tw.daybook.memory.AdaptiveWorkflow
 import tw.daybook.memory.TaskCue
 import tw.daybook.memory.UserLookup
@@ -65,13 +70,23 @@ internal enum class LiveSkill(val id:String,val tool:String,val title:String) {
     }
 }
 
+/** What one read noticed about the user's words. In memory for this turn only, never logged. */
+internal class WordTrace {
+    @Volatile var applied:LearnedTerm?=null
+    @Volatile var option:SoundPair?=null
+    @Volatile var shadow:ShadowOutcome?=null
+}
+
 /** Planning gets a query, never a file handle, model or consent capability. */
 private sealed interface Lookup
-private class CardQuery(val topic:String,val follow:Boolean,val proactive:Boolean=false):Lookup
+private class CardQuery(val topic:String,val follow:Boolean,val proactive:Boolean=false,
+                        val names:List<String> = emptyList()):Lookup
 private class DiaryQuery(val spec:RecallQuery):Lookup
 
 internal class LiveMemoryAgent(
-    private val read:()->Cards,private val notes:suspend ()->MemoryShelf,private val open:()->SentenceEncoder
+    private val read:()->Cards,private val notes:suspend ()->MemoryShelf,
+    private val words:()->PersonalVocabulary={PersonalVocabulary.EMPTY},private val sounds:()->Sounds?={null},
+    private val open:()->SentenceEncoder
 ) {
     /** Session state always stays on the caller's dispatcher. Recognition and reads run on IO. */
     suspend fun dispatch(
@@ -88,9 +103,17 @@ internal class LiveMemoryAgent(
         selected:Set<LiveSkill> = LiveSkill.defaults,routing:RoutingContext=RoutingContext(),
         memo:IntentReferences=IntentReferences(),onRoute:(RecallPath)->Unit={},
         onTask:(WorkflowTask)->Unit={},manual:UserLookup<LiveSuggestion>?=null,
-        reminders:ReminderWindow?=null,onReminder:()->Unit={},onLookup:()->Unit={}
+        reminders:ReminderWindow?=null,onReminder:()->Unit={},
+        corrected:UserLookup<LiveSuggestion>?=null,meant:String?=null,
+        trace:WordTrace?=null,onLookup:()->Unit={}
     ):SkillResult<LiveSuggestion> {
-        return flow.dispatch(registry(day,now,selected,onLookup,routing.semantic),ticket) route@{input,last->
+        return flow.dispatch(registry(day,now,selected,onLookup,routing.semantic,trace.takeIf {corrected==null}),ticket) route@{input,last->
+            if(corrected!=null){
+                // The tap states which word was said. It does not widen the source, policy or intent.
+                if(corrected.turn!==ticket || last!=null)return@route null
+                val request=SpokenIntent.inspect(input.words,null).input.request ?: return@route null
+                return@route plan(request,null,day,onTask=onTask,names=listOfNotNull(meant))
+            }
             if(manual!=null){
                 val skill=SpokenIntent.localOption(input.words)
                 if(manual.turn!==ticket || last!=null || skill==null || skill !in selected)return@route null
@@ -119,13 +142,13 @@ internal class LiveMemoryAgent(
         }
     }
 
-    private fun registry(day:LocalDate,now:Long,selected:Set<LiveSkill>,onLookup:()->Unit,semantic:Boolean=true):ToolRegistry<Lookup,LiveSuggestion>{
+    private fun registry(day:LocalDate,now:Long,selected:Set<LiveSkill>,onLookup:()->Unit,semantic:Boolean=true,trace:WordTrace?=null):ToolRegistry<Lookup,LiveSuggestion>{
         val cards=ReadTool<CardQuery,LiveSuggestion>(LiveSkill.CARDS.tool,
             {it.topic.isNotBlank() && it.topic.length<=160}){ query,last->
             onLookup()
             withContext(Dispatchers.IO){
                 currentCoroutineContext().ensureActive()
-                card(query,last,day,now)?.proposal()
+                card(query,last,day,now,trace)?.proposal()
             }
         }
         fun diaryTool(kind:LiveSkill)=ReadTool<RecallQuery,LiveSuggestion>(kind.tool,{spec->
@@ -135,7 +158,7 @@ internal class LiveMemoryAgent(
             onLookup()
             withContext(Dispatchers.IO){
                 currentCoroutineContext().ensureActive()
-                diary(spec,last,day,now,semantic)?.proposal()
+                diary(spec,last,day,now,semantic,trace)?.proposal()
             }
         }
         val summary=diaryTool(LiveSkill.SUMMARY)
@@ -160,7 +183,8 @@ internal class LiveMemoryAgent(
         return plan(request,previous,day)
     }
     private fun plan(request:LiveIntent.Request?,previous:LiveSuggestion?,day:LocalDate,
-                     suggestion:TaskCue=TaskCue.BLOCKED,onTask:(WorkflowTask)->Unit={}):Lookup? {
+                     suggestion:TaskCue=TaskCue.BLOCKED,onTask:(WorkflowTask)->Unit={},
+                     names:List<String> = emptyList()):Lookup? {
         val parent=when{
             previous?.card!=null->WorkflowTask.FACT
             previous?.diary?.query?.planOnly==true->WorkflowTask.PLAN
@@ -184,7 +208,7 @@ internal class LiveMemoryAgent(
         if(request==null || request.follow!=next.linked)return null
         return when(next.task) {
             WorkflowTask.FACT->if(request.journal)null else
-                CardQuery(if(next.linked)previous?.topic ?: return null else request.words,next.linked)
+                CardQuery(if(next.linked)previous?.topic ?: return null else request.words,next.linked,names=names)
             WorkflowTask.SUMMARY,WorkflowTask.PLAN->spec?.takeIf {
                 it.planOnly==(next.task==WorkflowTask.PLAN)
             }?.let(::DiaryQuery)
@@ -192,17 +216,51 @@ internal class LiveMemoryAgent(
         }
     }
 
-    private fun card(query:CardQuery,last:LiveSuggestion?,day:LocalDate,now:Long):LiveSuggestion? {
+    /** Use, compare or ask about personal words without another read of the source. */
+    private suspend fun <T:Any> personal(topic:String,sources:List<String>,trace:WordTrace?,
+                                            rank:suspend (String,List<String>)->T?,find:suspend (String,List<String>)->T?):Pair<String,T?> {
+        if(trace==null)return topic to find(topic,emptyList())
+        val vocabulary=words()
+        val own=vocabulary.terms.filter {it.state==TermState.ACTIVE}.map {it.meant}
+        val seen=HashMap<String,Boolean>()
+        fun attested(word:String)=seen.getOrPut(word){sources.any {word in it}}
+        val plain=Sounds.plain(topic)
+        val active=vocabulary.rewrite(plain,TermState.ACTIVE,::attested)
+        val used=active?.text ?: topic
+        val result=find(used,own)
+        if(result!=null)trace.applied=active?.terms?.first()
+        vocabulary.rewrite(Sounds.plain(used),TermState.TRIAL,::attested)?.let { trial->
+            val candidate=rank(trial.text,own+trial.terms.map {it.meant})
+            trace.shadow=ShadowEvaluation.compare(rank(used,own),candidate)
+            if(result==null && candidate!=null)trace.option=trial.terms.singleOrNull()?.let {SoundPair(it.heard,it.meant)}
+        }
+        if(result==null && trace.option==null)trace.option=sounds()?.suggest(used,sources){ pair->
+            vocabulary.find(pair.heard).let {it==null || it.meant!=pair.meant || it.state!=TermState.PAUSED} &&
+                rank(Sounds.plain(used).replace(pair.heard,pair.meant),own+pair.meant)!=null
+        }
+        return used to result
+    }
+
+    private suspend fun card(query:CardQuery,last:LiveSuggestion?,day:LocalDate,now:Long,trace:WordTrace?=null):LiveSuggestion? {
         val anchor=last?.takeIf {query.follow}
         val cards=read()
         if(query.follow && anchor?.valid(cards,null,day)!=true)return null
         val seen=anchor?.seen.orEmpty()
-        val candidate=CardRanking.rank(cards.rows.filterNot {it.id in seen},query.topic,day,query.proactive)
-            .firstOrNull() ?: return null
-        return LiveSuggestion(query.topic,now,anchor?.let{it.depth+1} ?: 0,card=candidate,seen=seen+candidate.id,proactive=query.proactive)
+        val rows=cards.rows.filterNot {it.id in seen}
+        fun first(topic:String,names:List<String> = query.names)=
+            CardRanking.rank(rows,topic,day,query.proactive,names).firstOrNull()
+        // A follow-up keeps its resolved topic. A reminder stays literal and never asks about words.
+        val (topic,candidate)=if(query.follow || query.proactive)query.topic to first(query.topic) else {
+            val sources=rows.filter {it.privacy==Privacy.NORMAL && it.shareable(day)}.map {Sounds.plain(it.body)}
+            personal(query.topic,sources,trace,
+                {text,names->first(text,names)},{text,names->first(text,names+query.names)})
+        }
+        if(candidate==null)return null
+        return LiveSuggestion(topic,now,anchor?.let{it.depth+1} ?: 0,card=candidate,seen=seen+candidate.id,proactive=query.proactive)
     }
 
-    private suspend fun diary(spec:RecallQuery,last:LiveSuggestion?,day:LocalDate,now:Long,semantic:Boolean):LiveSuggestion? {
+    private suspend fun diary(asked:RecallQuery,last:LiveSuggestion?,day:LocalDate,now:Long,semantic:Boolean,trace:WordTrace?=null):LiveSuggestion? {
+        var spec=asked
         val anchor=last?.takeIf {spec.follow}
         val data=notes()
         currentCoroutineContext().ensureActive()
@@ -210,11 +268,23 @@ internal class LiveMemoryAgent(
         if(spec.follow && (anchor?.diary==null || !anchor.valid(cards,data,day)))return null
         val shelf=cards.liveShelf(data,day)
         val turn=HybridIndex(shelf.notes,VectorMemo(),open).use { index->
-            val result=index.search(spec.topic,spec.from,spec.through,semantic=semantic,limit=3,promptPrefix=true,
-                scope=if(spec.planOnly)PassageScope.PLAN else PassageScope.SUMMARY,
-                exclude=spec.exclude,restrict=spec.restrict,semanticBudget=12)
-            val hit=eligiblePassages(spec,result).firstOrNull() ?: return null
-            LiveRecall.turn(spec,listOf(hit)) ?: return null
+            suspend fun search(query:RecallQuery,model:Boolean):RecallHit? {
+                val result=index.search(query.topic,query.from,query.through,semantic=model,limit=3,promptPrefix=true,
+                    scope=if(query.planOnly)PassageScope.PLAN else PassageScope.SUMMARY,
+                    exclude=query.exclude,restrict=query.restrict,semanticBudget=12)
+                return eligiblePassages(query,result).firstOrNull()
+            }
+            var hit:RecallHit?=null
+            if(trace!=null && !asked.follow && asked.topic.isNotBlank()){
+                val sources=shelf.notes.filter {it.day<=asked.through && (asked.from==null || it.day>=asked.from)}
+                    .map {Sounds.plain(if(asked.planOnly)it.plan else it.summary)}
+                // Comparison is literal only. The one semantic query is spent on the actual answer.
+                val (topic,_)=personal(asked.topic,sources,trace,
+                    {text,_->search(asked.copy(topic=text),false)},
+                    {text,_->search(asked.copy(topic=text),semantic).also {hit=it}})
+                spec=asked.copy(topic=topic)
+            }else hit=search(asked,semantic)
+            LiveRecall.turn(spec,listOf(hit ?: return null)) ?: return null
         }
         // A plan-only follow-up narrows the source, but preserves the earlier topic.
         val topic=anchor?.topic ?: spec.topic

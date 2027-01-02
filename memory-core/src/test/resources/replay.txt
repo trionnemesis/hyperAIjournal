@@ -92,3 +92,16 @@ hint_changed | 1/1 | OPT_IN=on HINT_ONE=fact PREVIEW=open EDIT=changed CONFIRM=b
 hint_expired | 1/0 | OPT_IN=on HINT_ONE=fact PREVIEW=open WAIT=expired CONFIRM=blocked
 hint_pending | 1/1 | OPT_IN=on WORK_FACT=fact PREVIEW=open CONFIRM=issued HINT_ONE=stop ATTEMPTS=0 ACK=received
 hint_close | 1/0 | OPT_IN=on HINT_ONE=fact PREVIEW=open CLOSE=closed OPT_IN=off CONFIRM=blocked
+# 1.9 a tap may correct how one empty question was heard. One retry, same policy and budget.
+fix_once | 2/1 | EMPTY_ASK=empty CORRECT=match CORRECT=blocked PREVIEW=open CONFIRM=issued ACK=received
+fix_empty | 2/0 | EMPTY_ASK=empty CORRECT_EMPTY=empty CORRECT=blocked PREVIEW=blocked
+fix_unasked | 1/0 | ASK=match CORRECT=blocked PREVIEW=open CANCEL=cancelled
+fix_revoked | 1/0 | EMPTY_ASK=empty DISABLE=changed CORRECT=blocked
+fix_budget | 1/0 | ONE_READ=changed EMPTY_ASK=empty CORRECT=denied
+fix_expired | 1/0 | EMPTY_ASK=empty WAIT=expired CORRECT=blocked
+fix_switched | 1/0 | EMPTY_ASK=empty SWITCH=changed CORRECT=blocked
+fix_question | 1/0 | EMPTY_ASK=empty QUESTION=changed CORRECT=blocked
+fix_paused | 1/0 | EMPTY_ASK=empty PAUSE=paused CORRECT=blocked
+fix_failed | 1/0 | FAIL=failed CORRECT=blocked
+fix_private | 2/0 | EMPTY_ASK=empty CORRECT_PRIVATE=hidden PREVIEW=blocked
+fix_closed | 1/0 | EMPTY_ASK=empty CLOSE=closed CORRECT=blocked
