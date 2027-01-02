@@ -5,6 +5,8 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import tw.daybook.memory.AgentSkill
+import tw.daybook.memory.RecallPath
+import tw.daybook.memory.RoutingContext
 import tw.daybook.memory.MemorySession
 import tw.daybook.memory.ReadTool
 import tw.daybook.memory.SkillResult
@@ -77,14 +79,19 @@ internal class LiveMemoryAgent(
 
     suspend fun dispatch(
         flow:WorkflowEngine<LiveSuggestion>,ticket:Turn<LiveSuggestion>,day:LocalDate,now:Long,
-        selected:Set<LiveSkill> = LiveSkill.defaults,onLookup:()->Unit={}
+        selected:Set<LiveSkill> = LiveSkill.defaults,routing:RoutingContext=RoutingContext(),
+        memo:IntentReferences=IntentReferences(),onRoute:(RecallPath)->Unit={},onLookup:()->Unit={}
     ):SkillResult<LiveSuggestion> {
-        return flow.dispatch(registry(day,now,selected,onLookup),ticket){input,last->
-            withContext(Dispatchers.IO){resolve(input.words,last,day,now)}
+        return flow.dispatch(registry(day,now,selected,onLookup,routing.semantic),ticket) route@{input,last->
+            val previous=last?.takeIf { it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
+            val choice=withContext(Dispatchers.IO){LiveIntent.route(input.words,previous,routing,memo,open)}
+            if(!flow.current(ticket))return@route null
+            onRoute(choice.path)
+            choice.request?.let { plan(it,previous,day) }
         }
     }
 
-    private fun registry(day:LocalDate,now:Long,selected:Set<LiveSkill>,onLookup:()->Unit):ToolRegistry<Lookup,LiveSuggestion>{
+    private fun registry(day:LocalDate,now:Long,selected:Set<LiveSkill>,onLookup:()->Unit,semantic:Boolean=true):ToolRegistry<Lookup,LiveSuggestion>{
         val cards=ReadTool<CardQuery,LiveSuggestion>(LiveSkill.CARDS.tool,
             {it.topic.isNotBlank() && it.topic.length<=160}){ query,last->
             onLookup()
@@ -100,7 +107,7 @@ internal class LiveMemoryAgent(
             onLookup()
             withContext(Dispatchers.IO){
                 currentCoroutineContext().ensureActive()
-                diary(spec,last,day,now)?.proposal()
+                diary(spec,last,day,now,semantic)?.proposal()
             }
         }
         val summary=diaryTool(LiveSkill.SUMMARY)
@@ -122,6 +129,9 @@ internal class LiveMemoryAgent(
     private suspend fun resolve(input:String,last:LiveSuggestion?,day:LocalDate,now:Long):Lookup? {
         val previous=last?.takeIf { it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
         val request=LiveIntent.decide(input,previous,open) ?: return null
+        return plan(request,previous,day)
+    }
+    private fun plan(request:LiveIntent.Request,previous:LiveSuggestion?,day:LocalDate):Lookup? {
         val anchor=previous?.takeIf { request.follow }
         if(!request.journal)return CardQuery(anchor?.topic ?: request.words,request.follow)
         val query=RecallAgent.plan(request.words,day,anchor?.diary)
@@ -138,7 +148,7 @@ internal class LiveMemoryAgent(
         return LiveSuggestion(query.topic,now,anchor?.let{it.depth+1} ?: 0,card=candidate,seen=seen+candidate.id)
     }
 
-    private suspend fun diary(spec:RecallQuery,last:LiveSuggestion?,day:LocalDate,now:Long):LiveSuggestion? {
+    private suspend fun diary(spec:RecallQuery,last:LiveSuggestion?,day:LocalDate,now:Long,semantic:Boolean):LiveSuggestion? {
         val anchor=last?.takeIf {spec.follow}
         val data=notes()
         currentCoroutineContext().ensureActive()
@@ -146,7 +156,7 @@ internal class LiveMemoryAgent(
         if(spec.follow && (anchor?.diary==null || !anchor.valid(cards,data,day)))return null
         val shelf=cards.liveShelf(data,day)
         val turn=HybridIndex(shelf.notes,VectorMemo(),open).use { index->
-            val result=index.search(spec.topic,spec.from,spec.through,limit=3,promptPrefix=true,
+            val result=index.search(spec.topic,spec.from,spec.through,semantic=semantic,limit=3,promptPrefix=true,
                 scope=if(spec.planOnly)PassageScope.PLAN else PassageScope.SUMMARY,
                 exclude=spec.exclude,restrict=spec.restrict,semanticBudget=12)
             val keywords=NoteSearch.anchors(spec.topic)-setOf("哪些","什麼","幾次","怎麼","如何","哪裡","喜歡")

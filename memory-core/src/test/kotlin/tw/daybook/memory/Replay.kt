@@ -39,6 +39,31 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
     private var registeredCalls=0
     private fun evidence()=Evidence(item to version,fixture.render(item),access)
 
+    private var lastPath:RecallPath?=null
+    private var probes=0
+    private suspend fun select(action:String):Boolean {
+        val signal=when(action) {
+            "ROUTE_CLEAR"->IntentSignal.EXPLICIT
+            "ROUTE_NEXT"->IntentSignal.FOLLOW
+            "ROUTE_BLOCK"->IntentSignal.BLOCKED
+            "ROUTE_VAGUE","ROUTE_OFFLINE"->IntentSignal.AMBIGUOUS
+            else->IntentSignal.INDIRECT
+        }
+        val ctx=RoutingContext(semantic=action!="ROUTE_POWER",allowDecisionReview=action!="ROUTE_OFFLINE")
+        val path=AdaptiveRouter().choose(signal,ctx){
+            probes++
+            when(action) {
+                "ROUTE_STRONG"->IntentScore(.91f,.50f)
+                "ROUTE_WEAK"->IntentScore(.55f,.81f)
+                "ROUTE_CLOSE"->IntentScore(.82f,.81f)
+                "ROUTE_ERROR"->null
+                else->error("unexpected classifier")
+            }
+        }
+        lastPath=path
+        return path.maySearch
+    }
+
     // The script controls the host fixture, never a string-to-function loader.
     private suspend fun lookup(action:String):String {
         if(action=="REPLACE")agent.clear()
@@ -54,7 +79,7 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             if(action=="FAIL")error("synthetic failure")
             if(action=="LATE_ASK")now+=5_000
             if(action=="INTERRUPT")agent.clear()
-            val follow=action=="MORE"
+            val follow=action=="MORE" || action=="ROUTE_NEXT"
             if(follow && previous==null)return@ReadTool null
             item=when{
                 follow->fixture.source.first{it!==previous}
@@ -82,7 +107,11 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             mapOf(skill.id to setOf(primary.id),conflict.id to setOf(other.id))
         val registry=ToolRegistry(listOf(primary,other),listOf(skill,conflict),policy)
         val before=reads
-        val execution=agent.dispatch(registry,current){utterance,_->
+        val execution=agent.dispatch(registry,current) resolve@{utterance,previous->
+            if(action.startsWith("ROUTE_")){
+                if(action=="ROUTE_NEXT" && previous==null)return@resolve null
+                if(!select(action))return@resolve null
+            }
             if(action=="LATE_ROUTE")now+=5_000
             if(action=="REROUTE")agent.clear()
             utterance.words
@@ -109,7 +138,11 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
     }
 
     private suspend fun act(action:String):String {
+        if(action in setOf("ROUTE_CLEAR","ROUTE_NEXT","ROUTE_BLOCK","ROUTE_VAGUE","ROUTE_OFFLINE",
+            "ROUTE_POWER","ROUTE_STRONG","ROUTE_WEAK","ROUTE_CLOSE","ROUTE_ERROR"))return lookup(action)
         when(action){
+            "PROBES"->return probes.toString()
+            "PATH"->return checkNotNull(lastPath).name.lowercase()
             "ASK","MORE","PRIVATE","LOCAL","LATE_ASK","INTERRUPT","REDISPATCH","REPLACE",
             "MISSING","SPOOF","CROSS","INVALID","NO_INTENT","AMBIGUOUS","DISABLED","FAIL",
             "LATE_ROUTE","REROUTE"->return lookup(action)
@@ -189,7 +222,7 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
         val report=agent.snapshot()
         check(report.stats==stats && report.reads==reads && report.checks==checks)
         check(report.recent.size<=8 && report.recent.last().stage==Stage.CLOSE)
-        """{"events":${report.events},"blocked":${report.blocked},"failures":${report.failures},"timeouts":${report.timeouts},"domain":"${fixture.name}","case":"$id","steps":${steps.size},"dispatches":$dispatches,"denied":$denied,"reads":$reads,"checks":$checks,"issued":$issues,"received":${stats.received},"unconfirmed":${stats.unconfirmed}}"""
+        """{"probes":$probes,"events":${report.events},"blocked":${report.blocked},"failures":${report.failures},"timeouts":${report.timeouts},"domain":"${fixture.name}","case":"$id","steps":${steps.size},"dispatches":$dispatches,"denied":$denied,"reads":$reads,"checks":$checks,"issued":$issues,"received":${stats.received},"unconfirmed":${stats.unconfirmed}}"""
     }
 }
 
@@ -203,14 +236,15 @@ object Replay {
             require(id.matches(Regex("[a-z_]+")) && ids.add(id))
             val steps=script.split(' ')
             listOf(Playback(journal).run(id,budget,steps),Playback(handover).run(id,budget,steps))
-        }.also {check(ids.size>=50)}
+        }.also {check(ids.size>=64)}
     }
     @JvmStatic fun main(args:Array<String>){
         val file=File(args.single(),"reports/replay/summary.json")
         file.parentFile.mkdirs()
         file.writeText("""{"passed":0,"complete":false}""")
+        val routing=RoutingReplay.run()
         val runs=run()
-        file.writeText(runs.joinToString(",\n","""{"passed":${runs.size},"complete":true,"runs":[
+        file.writeText(runs.joinToString(",\n","""{"passed":${runs.size},"complete":true,"routing":$routing,"runs":[
 ""","\n]}\n"))
         println("PASS ${runs.size} replays across journal and handover")
     }
@@ -224,7 +258,7 @@ class ReplayTest {
     }
     @Test fun repeatableAndNoPayloadInReport(){
         val first=Replay.run()
-        check(first==Replay.run() && first.size>=100)
+        check(first==Replay.run() && first.size>=128)
         check(first.none{it.contains("烏龍茶") || it.contains("風扇") || it.contains("還有嗎")})
     }
 }

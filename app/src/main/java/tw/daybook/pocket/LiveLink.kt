@@ -116,8 +116,9 @@ internal class LiveLink(
             send(JSONObject().put("kind",kind).put("text",delivery.text).put("sequence",delivery.id))
         }.isSuccess
     }
+    val decisionAvailable get()=active && !done && !finishing && ticket.isNotEmpty() && turn<12
     suspend fun decision(text:String):String {
-        check(active && !done && !finishing)
+        check(decisionAvailable && !LiveIntent.protectedText(text))
         val key=ticket
         val n=++turn
         return withContext(Dispatchers.IO){Gateway.decide(key,n,text,code==DeviceIdentity.PRIVATE)}

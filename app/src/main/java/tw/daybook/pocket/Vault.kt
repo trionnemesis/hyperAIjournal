@@ -51,7 +51,7 @@ class Vault(context: Context) {
         resolver.takePersistableUriPermission(uri, access)
         prefs.edit {
             if(old!=uri) {
-                remove("autoHour");remove("lastRun");remove("weekHour");remove("weekRun")
+                remove("home.v1");remove("autoHour");remove("lastRun");remove("weekHour");remove("weekRun")
                 remove("monthHour");remove("monthRun")
             }
             putString("tree",uri.toString())
@@ -62,10 +62,19 @@ class Vault(context: Context) {
         val old = tree
         if (old!=null) resolver.releasePersistableUriPermission(old,access)
         prefs.edit {
-            remove("tree");remove("autoHour");remove("lastRun");remove("weekHour");remove("weekRun")
+            remove("home.v1");remove("tree");remove("autoHour");remove("lastRun");remove("weekHour");remove("weekRun")
             remove("monthHour");remove("monthRun")
         }
     }
+
+    internal var homeChoice:HomeChoice
+        get()=HomeChoice.restore(if(tree==null)null else runCatching { prefs.getString("home.v1",null) }.getOrNull())
+        set(value) {
+            val encoded=value.encode()
+            prefs.edit {
+                if(encoded==null || tree==null)remove("home.v1") else putString("home.v1",encoded)
+            }
+        }
 
     var autoHour:Int?
         get()=prefs.getInt("autoHour",-1).takeIf { it in 0..23 && tree!=null }

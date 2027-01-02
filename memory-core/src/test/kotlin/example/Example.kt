@@ -32,10 +32,29 @@ suspend fun main(args: Array<String>) {
         if (alternate) { id -> backup[id] } else { id -> record.takeIf { it.id == id } }
     val registry = handover(source)
     val turn = flow.begin(Utterance(1, "本班要做什麼？")) ?: return
-    val result = flow.dispatch(registry, turn) { input, _ -> input.words }
+    // 可用自己的唯讀意圖判斷替換固定訊號。即使是付費建議，也不會由路由器呼叫服務。
+    val signal = when {
+        args.contains("review") -> IntentSignal.AMBIGUOUS
+        args.contains("lowpower") || args.contains("indirect") -> IntentSignal.INDIRECT
+        else -> IntentSignal.EXPLICIT
+    }
+    val capabilities = RoutingContext(semantic = !args.contains("lowpower"),
+        allowDecisionReview = args.contains("review"))
+    var probes = 0
+    var path: RecallPath? = null
+    val result = flow.dispatch(registry, turn) { input, _ ->
+        val choice = AdaptiveRouter().choose(signal, capabilities) {
+            probes++
+            IntentScore(.86f, .42f) // 虛構案例的分數，正式應用由宿主提供
+        }
+        path = choice
+        input.words.takeIf { choice.maySearch }
+    }
     println(result.trace)
-    if (denied) {
-        check(result.trace.outcome == Outcome.DENIED && flow.snapshot().reads == 0)
+    println("route=$path probes=$probes")
+    if (denied || signal == IntentSignal.AMBIGUOUS || !capabilities.semantic) {
+        check(result.trace.outcome == (if (denied) Outcome.DENIED else Outcome.NO_MATCH))
+        check(flow.snapshot().reads == 0 && probes == 0 && flow.stats.issued == 0)
         flow.close()
         println(flow.stats)
         return

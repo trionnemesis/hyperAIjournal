@@ -9,7 +9,7 @@ apply plugin: 'java-library'
 apply plugin: 'org.jetbrains.kotlin.jvm'
 
 group = 'tw.daybook'
-version = '1.5.0'
+version = '1.6.0'
 
 // Optional ASCII-only output path for Gradle test workers on Windows.
 if (System.getenv('MEMORY_CORE_BUILD_DIR')) {
@@ -59,11 +59,18 @@ tasks.register('portableZip', Zip) {
                    'src/main/kotlin/tw/daybook/memory/ToolRegistry.kt',
                    'src/main/kotlin/tw/daybook/memory/WorkflowEngine.kt',
                    'src/main/kotlin/tw/daybook/memory/PolicyEngine.kt',
+                   'src/main/kotlin/tw/daybook/memory/AdaptiveRouting.kt',
+                   'src/main/kotlin/tw/daybook/memory/ShortcutTally.kt',
+                   'src/test/kotlin/tw/daybook/memory/ShortcutTallyTest.kt',
+                   'src/main/kotlin/tw/daybook/memory/RoutingEvaluation.kt',
+                   'src/test/kotlin/tw/daybook/memory/AdaptiveRoutingTest.kt',
                    'src/main/kotlin/tw/daybook/memory/AgentObservability.kt',
                    'src/test/kotlin/tw/daybook/memory/WorkflowEngineTest.kt',
                    'src/test/kotlin/tw/daybook/memory/ToolRegistryTest.kt',
                    'src/test/kotlin/tw/daybook/memory/MemorySessionTest.kt',
                    'src/test/kotlin/tw/daybook/memory/Replay.kt',
+                   'src/test/kotlin/tw/daybook/memory/RoutingReplay.kt',
+                   'src/test/resources/intent-scores.txt',
                    'src/test/kotlin/example/Example.kt',
                    'src/test/resources/replay.txt']
     doFirst {

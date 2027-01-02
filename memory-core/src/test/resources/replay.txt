@@ -51,3 +51,18 @@ failed_send | 1/1 | ASK=match DIRECT=open SEND_FAIL=issued LAST=failure ACK=igno
 throw_recover | 2/2 | ASK=match PREVIEW=open SEND_THROW=issued LAST=failure CONFIRM=blocked ASK=match DIRECT=open CONFIRM=issued ACK=received
 late_ack | 1/1 | ASK=match DIRECT=open CONFIRM=issued LATE_ACK=unconfirmed LAST=receipt_timeout ACK=ignored
 resume | 1/1 | DISABLE=changed ASK=denied RENEW=changed ASK=match PREVIEW=open CONFIRM=issued ACK=received
+# 1.6 adaptive paths, all receipts simulated, no classification transport
+rule_path | 1/1 | ROUTE_CLEAR=match PATH=rule PROBES=0 DIRECT=open CONFIRM=issued ACK=received
+context_path | 2/1 | ROUTE_CLEAR=match ROUTE_NEXT=other PATH=follow PROBES=0 PREVIEW=open CONFIRM=issued ACK=received
+no_context | 0/0 | ROUTE_NEXT=skip PROBES=0 PREVIEW=blocked
+blocked_path | 0/0 | ROUTE_BLOCK=skip PATH=skip PROBES=0 PREVIEW=blocked
+scope_path | 0/0 | DISABLE=changed ROUTE_STRONG=denied PROBES=0 PREVIEW=blocked
+strong_path | 1/1 | ROUTE_STRONG=match PATH=semantic PROBES=1 PREVIEW=open CONFIRM=issued ACK=received
+score_cancel | 1/0 | ROUTE_STRONG=match DIRECT=open CANCEL=cancelled CONFIRM=blocked PROBES=1
+weak_path | 0/0 | ROUTE_WEAK=skip PATH=skip PROBES=1 PREVIEW=blocked
+close_path | 0/0 | ROUTE_CLOSE=skip PATH=review_decision PROBES=1 PREVIEW=blocked
+power_path | 0/0 | ROUTE_POWER=skip PATH=clarify PROBES=0 PREVIEW=blocked
+vague_path | 0/0 | ROUTE_VAGUE=skip PATH=review_decision PROBES=0 PREVIEW=blocked
+offline_path | 0/0 | ROUTE_OFFLINE=skip PATH=clarify PROBES=0 PREVIEW=blocked
+broken_path | 0/0 | ROUTE_ERROR=skip PATH=clarify PROBES=1 PREVIEW=blocked
+scope_revoked | 1/0 | ROUTE_STRONG=match PREVIEW=open DISABLE=changed CONFIRM=blocked ROUTE_STRONG=denied PROBES=1

@@ -7,6 +7,9 @@ import tw.daybook.memory.WorkflowReport
 import tw.daybook.memory.StopReason
 import tw.daybook.memory.Mode
 import tw.daybook.memory.Outcome
+import tw.daybook.memory.RoutingContext
+import tw.daybook.memory.RecallPath
+import tw.daybook.memory.DecisionApproval
 import tw.daybook.memory.Preview as MemoryPreview
 import tw.daybook.memory.SessionScope
 import androidx.core.view.isGone
@@ -33,6 +36,8 @@ class MainActivity : BookActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var vault: Vault
     private var live: LiveLink? = null
+    private var shownShortcut:LocalShortcut?=null
+    private var lastRoutes=""
     private var lastLiveReport:WorkflowReport?=null
     private var closeLivePreview:(()->Unit)?=null
     private var transcript = Transcript()
@@ -138,6 +143,8 @@ class MainActivity : BookActivity() {
     }
     private fun home() {
         lastLiveReport=null
+        lastRoutes=""
+        shownShortcut=null
         begin(Screen.HOME, text.isNotBlank() || space!=Space.WRITE)
         val date=LocalDateTime.now().format(DateTimeFormatter.ofPattern("M 月 d 日    EEEE",Locale.TAIWAN))
         banner(space.headline,date,compact=space==Space.WRITE && vault.tree!=null)
@@ -198,9 +205,16 @@ class MainActivity : BookActivity() {
                 stack.add(label("口述每段 25 秒，聲音留在手機。整理後由你確認。",13,muted).apply{gravity=Gravity.CENTER},top=10)
                 if(vault.tree==null)stack.add(link("選擇日記資料夾"){chooseTree()},top=8)
                 else {
+                    val third=vault.homeChoice.shown
+                    shownShortcut=third
                     shortcuts.add(LinearLayout(this).apply{
-                        add(secondary("問我的日記"){openMemory(false,chat=true)},weight=1f)
-                        add(secondary("我的長期記憶"){openMemory(false,cards=true)},weight=1f,gap=8)
+                        fun entry(name:String,go:()->Unit)=secondary(name,go).apply{
+                            setPadding(dp(3),dp(5),dp(3),dp(5))
+                            textSize=14f
+                        }
+                        add(entry("問我的日記"){openMemory(false,chat=true)},weight=1f)
+                        add(entry("我的長期記憶"){openMemory(false,cards=true)},weight=1.12f,gap=6)
+                        add(entry(third.title){openShortcut(third)},weight=.96f,gap=6)
                     })
                     if(ready && DeviceIdentity.registered(this))shortcuts.add(quickLiveCard(),top=12)
                     stack.add(shortcuts,top=12)
@@ -422,24 +436,74 @@ class MainActivity : BookActivity() {
         val more=Column().apply{isGone=true}
         stack.add(link("找一篇日記或選擇回顧期間"){more.isGone=!more.isGone},top=6)
         stack.add(more)
-        more.add(iconButton("搜尋日記",R.drawable.ic_find){openMemory(false)})
-        more.add(iconButton("看看主題之間的關聯",R.drawable.ic_graph){openMemory(false,graph=true)},top=8)
-        more.add(secondary("自選主題與另存跨日回顧"){openMemory(false,personal=true)},top=8)
+        more.add(iconButton("搜尋日記",R.drawable.ic_find){openShortcut(LocalShortcut.SEARCH)})
+        more.add(iconButton("看看主題之間的關聯",R.drawable.ic_graph){openShortcut(LocalShortcut.GRAPH)},top=8)
+        more.add(secondary("自選主題與另存跨日回顧"){openShortcut(LocalShortcut.PERSONAL)},top=8)
         fun period(title:String,icon:Int,action:()->Unit)=secondary(title,action).apply {
             setCompoundDrawablesRelativeWithIntrinsicBounds(0,icon,0,0)
             compoundDrawablePadding=dp(4)
             setPadding(dp(4),dp(10),dp(4),dp(10))
         }
         more.add(LinearLayout(this).apply{
-            add(period("每日",R.drawable.ic_reflect){openMemory(true)},weight=1f)
-            add(period("每週",R.drawable.ic_week){openMemory(false,weekly=true)},weight=1f,gap=8)
-            add(period("每月",R.drawable.ic_month){openMemory(false,monthly=true)},weight=1f,gap=8)
+            add(period("每日",R.drawable.ic_reflect){openShortcut(LocalShortcut.DAY)},weight=1f)
+            add(period("每週",R.drawable.ic_week){openShortcut(LocalShortcut.WEEK)},weight=1f,gap=8)
+            add(period("每月",R.drawable.ic_month){openShortcut(LocalShortcut.MONTH)},weight=1f,gap=8)
         },top=8)
     }
+    private fun openShortcut(item:LocalShortcut){
+        val before=vault.homeChoice
+        when(item){
+            LocalShortcut.SEARCH->openMemory(false)
+            LocalShortcut.GRAPH->openMemory(false,graph=true)
+            LocalShortcut.PERSONAL->openMemory(false,personal=true)
+            LocalShortcut.DAY->openMemory(true)
+            LocalShortcut.WEEK->openMemory(false,weekly=true)
+            LocalShortcut.MONTH->openMemory(false,monthly=true)
+        }
+        // Visits from schedules, configuration, capture, Live and other tasks never enter this path.
+        if(before.learning && vault.tree!=null)vault.homeChoice=before.open(item)
+    }
+
+    private fun shortcutSettings(stack:LinearLayout){
+        if(vault.tree==null)return
+        val current=vault.homeChoice
+        val mode=if(current.learning)"依使用習慣調整" else "固定"
+        val block=card()
+        block.add(label("首頁捷徑　·　"+current.shown.title,17,dark,true))
+        block.add(label("目前$mode。開啟學習後，只在手機累計六個本機入口的使用次數，不記內容或時間。改為固定或還原預設會清除計數。",14,muted),top=6)
+        block.add(secondary("選擇首頁捷徑"){
+            val choices=LocalShortcut.entries
+            val names=(choices.map{it.title}+"依使用習慣調整").toTypedArray()
+            var selected=if(current.learning)choices.size else current.shown.ordinal
+            val folder=vault.tree
+            fun saveChoice(value:HomeChoice){
+                if(!started || screen!=Screen.SETTINGS || folder==null || folder!=vault.tree)return
+                vault.homeChoice=value
+                settings()
+            }
+            android.app.AlertDialog.Builder(this).setTitle("第三個首頁捷徑")
+                .setSingleChoiceItems(names,selected){_,position->selected=position}
+                .setPositiveButton("套用捷徑"){_,_->
+                    saveChoice(when{
+                        selected<choices.size->HomeChoice.pin(choices[selected])
+                        current.learning->current
+                        else->HomeChoice.learn()
+                    })
+                }
+                .setNeutralButton("還原預設"){_,_->saveChoice(HomeChoice.pin(LocalShortcut.SEARCH))}
+                .setNegativeButton("取消",null).create().also{
+                    it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    it.show()
+                }
+        },top=10)
+        stack.add(block,top=12)
+    }
+
     private fun settings() {
         begin(Screen.SETTINGS, true)
         val stack=body()
         stack.add(label("日記設定",26,dark,true),top=12)
+        shortcutSettings(stack)
         val files=card()
         files.add(label("Obsidian 資料夾",18,dark,true))
         files.add(label(vault.title ?: "尚未指定",15,teal),top=8)
@@ -661,8 +725,22 @@ class MainActivity : BookActivity() {
         val results=Column()
         private val suggestions=Column()
         val lookup=secondary("暫停送音 · 手動查詢"){pauseLive()}.apply{isEnabled=false}
-        private fun pauseLive(){
+        private val references=IntentReferences()
+        private val paths=CallPaths()
+        private val approvals=DecisionApproval(SystemClock::elapsedRealtime)
+        private var decisionDialog:android.app.AlertDialog?=null
+        private var reviewRequested=false
+        private fun decisionsReady(call:LiveLink)=call.decisionAvailable && approvals.available && !pending
+        private fun routing(call:LiveLink):RoutingContext {
+            val power=getSystemService(PowerManager::class.java)
+            val local=power!=null && !power.isPowerSaveMode &&
+                power.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE
+            return RoutingContext(semantic=local,allowDecisionReview=decisionsReady(call))
+        }
+        private fun pauseLive(edit:Boolean=false){
+            if(!foreground() || lookup.isGone || !lookup.isEnabled)return
             resetAgent()
+            reviewRequested=edit
             lookup.isEnabled=false
             live?.microphone(true)
         }
@@ -705,6 +783,10 @@ class MainActivity : BookActivity() {
             inline.isGone=true
         }
         fun resetAgent(){
+            reviewRequested=false
+            approvals.cancel()
+            decisionDialog?.dismiss()
+            decisionDialog=null
             dismissInline()
             session.clear()
         }
@@ -712,6 +794,8 @@ class MainActivity : BookActivity() {
             clear()
             watchdog?.cancel()
             session.close()
+            references.clear()
+            lastRoutes=paths.summary(approvals.calls)
             return session.snapshot().copy(recent=emptyList())
         }
         private fun foreground()=started && !isFinishing && !isDestroyed && screen==Screen.CALL &&
@@ -742,11 +826,13 @@ class MainActivity : BookActivity() {
                 delay(650)
                 if(!current())return@launch
                 var lookedUp=false
+                var path=RecallPath.SKIP
                 val execution=try{
                     withTimeoutOrNull(session.limits.workMs){
                         serial.withLock {
                             if(!current())throw CancellationException()
-                            agent.dispatch(session,ticket,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),skills){
+                            agent.dispatch(session,ticket,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),skills,
+                                routing(call),references,{choice->path=choice;paths.visit(choice)}){
                                 if(!current())throw CancellationException()
                                 lookedUp=true
                                 if(!pending)hint.text=""
@@ -769,6 +855,17 @@ class MainActivity : BookActivity() {
                 inline.removeAllViews()
                 val result=execution?.value
                 if(result==null){
+                    if(execution?.trace?.outcome==Outcome.NO_MATCH &&
+                        (path==RecallPath.CLARIFY || path==RecallPath.REVIEW_DECISION)){
+                        val canReview=path==RecallPath.REVIEW_DECISION && decisionsReady(call)
+                        inline.isGone=false
+                        inline.add(label(if(canReview)"還不確定要找什麼。可再說具體一點，或核對後另選付費分類。"
+                            else "還不確定要找什麼。請再說具體一點，或暫停後手動查詢。",14,muted))
+                        inline.add(secondary("暫停並校對問題"){
+                            if(current() && !pending)pauseLive(edit=true)
+                        },top=6)
+                        return@launch
+                    }
                     val message=when(execution?.trace?.outcome){
                         null,Outcome.TIMEOUT->"手機查詢逾時或已中斷，這次沒有分享。"
                         Outcome.DENIED->LiveHarness.explain(session.snapshot().lastStop)
@@ -908,7 +1005,7 @@ class MainActivity : BookActivity() {
                 "paused"->{
                     lookup.visibility=View.GONE
                     toggle.isGone=true
-                    review()
+                    review(reviewRequested)
                     holder.post{scroll.smoothScrollTo(0,(holder.top-dp(76)).coerceAtLeast(0))}
                 }
                 "resumed"->{lookup.visibility=View.VISIBLE;lookup.isEnabled=true;toggle.isGone=false;hint.text="已恢復送音。";scroll.smoothScrollTo(0,0)}
@@ -924,7 +1021,7 @@ class MainActivity : BookActivity() {
                 }
             }
         }
-        private fun review(){
+        private fun review(edit:Boolean){
             clear()
             val call=live ?: return
             hint.text="已暫停送音，通話仍計費。請校對問題。"
@@ -995,7 +1092,7 @@ class MainActivity : BookActivity() {
                 }
             }
             holder.add(secondary("手動選一筆記憶"){showCards(false)},top=8)
-            refresh={if(suggestCards && !pending)showCards(true)}
+            refresh={if(!edit && suggestCards && !pending)showCards(true)}
             lateCaption={words->
                 val latest=words.trim().substringAfterLast('\n').takeLast(160)
                 if(!pending && latest.isNotBlank() && latest!=query.text.toString()){
@@ -1003,17 +1100,18 @@ class MainActivity : BookActivity() {
                     try{query.setText(latest)}finally{updating=false}
                 }
             }
-            if(suggestCards && !pending)showCards(true)
+            if(!edit && suggestCards && !pending)showCards(true)
             val contextLabel=label("",14,teal,true)
             fun contextText(){
                 contextLabel.text=prior?.let { "可追問「更早之前呢？」或「下一步呢？」 · "+it.query.rangeLabel() } ?: "可問上週、昨天或最近 7 天。"
             }
             contextText()
-            val options=Column().apply{isGone=true}
-            holder.add(link("校對問題、找日記或判斷意圖"){
+            val options=Column().apply{isGone=!edit}
+            if(!edit)holder.add(link("校對問題、找日記或判斷意圖"){
                 options.isGone=!options.isGone
                 if(!options.isGone)holder.post{scroll.smoothScrollBy(0,dp(180))}
             },top=6)
+            else holder.add(label("請核對問題　·　目前已暫停送音",16,dark,true),top=10)
             holder.add(options)
             options.add(contextLabel,top=8)
             options.add(link("清除本次查詢脈絡"){invalidate();prior=null;query.setText("");contextText()})
@@ -1083,8 +1181,37 @@ class MainActivity : BookActivity() {
                         catch(_:Exception){if(current())hint.text="無法完成，請檢查語音服務或日記資料夾。"}
                     }
                 }
-                if(decide)confirm("付費分類並視需要查本機","只將以下問題經連線服務傳給 OpenAI Decisions。日記另行確認。\n\n$q","同意分類"){execute()}
-                else execute()
+                if(!decide){execute();return}
+                if(!call.decisionAvailable || !approvals.available){
+                    hint.text="付費分類暫時無法使用，可以直接查手機。"
+                    return
+                }
+                if(LiveIntent.protectedText(q)){
+                    hint.text="問題可能包含私人資訊，請保留在手機，或刪除私密部分後再試。"
+                    return
+                }
+                val token=approvals.review(q,id) ?: return toast("請重新核對單行問題。")
+                val anchor=transcript.latestUser()
+                decisionDialog=android.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("付費分類並視需要查本機")
+                    .setMessage("只將以下問題經連線服務傳給 OpenAI Decisions。日記另行確認。\n\n$q")
+                    .setNegativeButton("取消",null)
+                    .setPositiveButton("同意分類"){_,_->
+                        val active=current() && call.decisionAvailable && query.isAttachedToWindow &&
+                            transcript.latestUser()==anchor && !pending && !LiveIntent.protectedText(q)
+                        if(approvals.take(token,query.text.toString().trim(),revision,active))execute()
+                        else hint.text="核對內容已失效，沒有送出分類。"
+                    }.create().also { prompt->
+                        prompt.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        prompt.setOnDismissListener {
+                            if(decisionDialog===prompt){
+                                decisionDialog=null
+                                approvals.cancel()
+                            }
+                        }
+                        prompt.show()
+                        prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured=true
+                    }
             }
             options.add(button("用這句話找日記 · 只在手機"){ask(false)},top=8)
             options.add(secondary("請 Decisions 判斷意圖 · 付費"){ask(true)},top=6)
@@ -1243,7 +1370,8 @@ class MainActivity : BookActivity() {
         if(note.source==Origin.LIVE || note.source==Origin.PARTIAL)
             lastLiveReport?.let {report->
                 stack.add(label(report.stats.summary(),14,teal),top=6)
-                val details=label(LiveHarness.describe(report),14,muted).apply {isGone=true}
+                stack.add(label(LiveHarness.totals(report),14,muted),top=6)
+                val details=label(lastRoutes+"\n"+LiveHarness.describe(report).substringAfter('\n'),14,muted).apply {isGone=true}
                 val show=link(LiveHarness.REPORT){}
                 show.setOnClickListener {
                     details.isGone=!details.isGone
@@ -1416,6 +1544,7 @@ class MainActivity : BookActivity() {
     }
     private fun clearDraft() {
         lastLiveReport=null
+        lastRoutes=""
         if(entry?.source in listOf(Origin.TEXT, Origin.DICTATION) && screen==Screen.BUSY) { text="";spoken=false }
         entry=null; draft=null; notice=""; errorNote=""; transcript=Transcript()
         originalIncluded=false; space=Space.WRITE
@@ -1437,6 +1566,8 @@ class MainActivity : BookActivity() {
     override fun onStart() {
         super.onStart()
         started=true
+        if(screen==Screen.HOME && space==Space.WRITE && text.isEmpty() &&
+            shownShortcut!=null && (vault.tree==null || shownShortcut!=vault.homeChoice.shown))home()
         if(screen==Screen.HOME && space==Space.REVIEW && reviewRunner==null && vault.tree!=null)home()
         if(returningFromReview) returningFromReview=false else scheduleForegroundCheck()
     }

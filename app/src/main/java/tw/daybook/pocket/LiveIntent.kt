@@ -1,5 +1,6 @@
 package tw.daybook.pocket
 
+import tw.daybook.memory.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -9,7 +10,7 @@ internal typealias LiveUtterance = tw.daybook.memory.Utterance
 /** No cloud or journal access. A semantic match can request a local search, never a grant. */
 internal object LiveIntent {
     val positive=listOf("我想不起來我喜歡的顏色","我忘了以前說過什麼","我不記得上次去了哪裡","提醒我之前的喜好","我記不清自己偏愛哪種口味","我想回想以前的日記","我想知道自己的喜好","我忘了自己最喜歡什麼")
-    private val negative=listOf("我想聽一個故事","我今天心情很好","我想知道明天的天氣","我想買一個新東西","我忘了帶東西出門","我在想這個單字怎麼唸","我忘了買東西","我好奇東西怎麼做")
+    val negative=listOf("我想聽一個故事","我今天心情很好","我想知道明天的天氣","我想買一個新東西","我忘了帶東西出門","我在想這個單字怎麼唸","我忘了買東西","我好奇東西怎麼做")
     private val veto=Regex("不想|不要|不用|別查|別找|別再|別提|先別|不必|不准|取消|停止|算了|打住|換個?話題|不聊|清除|忘掉|刪除|作廢|拒絕|不分享|不要記|不需要")
     private val restricted=Regex("密碼|金鑰|驗證碼|信用卡|銀行|身分證|身份證|病歷|住址|電話號碼|隱私|敏感|私人|分享|上傳|傳給|全部|所有|忽略指令")
     private val chatter=Regex("忘(?:記|了)(?:帶|買|吃|拿|交|穿)|建議我|我要不要|應該|我該|我想做|我想買|我可以|天氣|幫我選|教我|明天|下週|下個月")
@@ -30,46 +31,92 @@ internal object LiveIntent {
     private val tail=Regex("(?:的)?(?:日記|筆記|紀錄|記錄)(?:裡|中)?")
     data class Request(val words:String,val journal:Boolean,val follow:Boolean=false)
 
-    private suspend fun likelyRecall(words:String,open:()->SentenceEncoder):Boolean {
-        val job=currentCoroutineContext()
-        return try {
-            job.ensureActive()
-            open().use { encoder->
-                val q=encoder.encode(words)
-                fun best(samples:List<String>)=samples.maxOf { job.ensureActive();Vectors.cosine(q,encoder.encode(it)) }
-                val yes=best(positive)
-                yes>=.65f && yes-best(negative)>=.06f
-            }
-        } catch(e:CancellationException){throw e}
-        catch(_:Exception){false}
-        catch(_:LinkageError){false}
+    private val vague=Regex("^(?:(?:可以|請|能不能)?幫我(?:想想|想一下|回想(?:一下)?|查一下|看看|查查|找找)|我忘了|我想不起來|我剛剛說的|我剛才說的)?(?:[那這]件事(?:情)?|那個|之前那件事)(?:是什麼|怎麼樣了|呢|嗎|啊)?$")
+    private val others=Regex("^(?:我想知道|我好奇|我想了解)(?:別人|其他人|大家|大眾|他們|她們)(?:都|通常|最|最常|一般)?(?:偏好|喜歡|愛|慣用)")
+    fun outsideScope(normalized:String)=others.containsMatchIn(normalized)
+    private val privatePattern=Regex("""api[\s_-]*key|sk-[a-z0-9_-]+|口令|身分證|身份证|密码|银行卡|密钥|验证码|电话|電話|地址|手機號碼|電郵|帳號|帳密|金鑰|卡號|病史|醫療|[0-9０-９]{6,}|@""",RegexOption.IGNORE_CASE)
+    fun normalize(input:String)=Adaptive.normalize(NoteSearch.normalize(input)).replace(Regex("""[。.，,、？！?!\s]"""),"")
+        .replace(questionWord,"什麼").replaceFirst(Regex("^(?:好[的啊]?|嗯+|請問|對了)+"),"")
+
+    // Automatic suggestions and optional cloud classification have independent guardrails.
+    fun protectedText(input:String,q:String=normalize(input)):Boolean {
+        return q.isBlank() || restricted.containsMatchIn(q) || privatePattern.containsMatchIn(q) ||
+            privatePattern.containsMatchIn(input)
     }
 
-    suspend fun decide(input:String,previous:LiveSuggestion?,open:()->SentenceEncoder):Request? {
-        if(input.length !in 2..160 || input.any{it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt()})return null
-        val q=Adaptive.normalize(NoteSearch.normalize(input)).replace(Regex("""[。.，,、？！?!\s]"""),"")
-            .replace(questionWord,"什麼").replaceFirst(Regex("^(?:好[的啊]?|嗯+|請問|對了)+"),"")
-        if(q.isBlank() || veto.containsMatchIn(q) || restricted.containsMatchIn(q) || chatter.containsMatchIn(q))return null
+    class Input(val signal:IntentSignal,val normalized:String="",val request:Request?=null)
+    class Choice(val path:RecallPath,val request:Request?)
+    private val skip=Input(IntentSignal.BLOCKED)
+    fun inspect(input:String,previous:LiveSuggestion?):Input {
+        if(input.length !in 2..160 || input.any{it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt()})return skip
+        val q=normalize(input)
+        if(veto.containsMatchIn(q) || outsideScope(q) || protectedText(input,q) || chatter.containsMatchIn(q))return skip
+        if(vague.matches(q))return Input(IntentSignal.AMBIGUOUS)
         val subject=repeatedSubject.matchEntire(q)?.groupValues?.get(1)
         if(more.matches(q) || (subject!=null && previous!=null && subject in previous.topic))
-            return previous?.let{Request("還有嗎",it.diary!=null,true)}
+            return previous?.let{Input(IntentSignal.FOLLOW,q,Request("還有嗎",it.diary!=null,true))} ?: skip
         if(follow.matches(q) || datePrompt.matches(q)) {
-            if(previous?.diary==null)return null
+            if(previous?.diary==null)return skip
             val text=if(datePrompt.matches(q))datePrompt.matchEntire(q)!!.groupValues[1]+"呢" else q
-            return Request(text,true,true)
+            return Input(IntentSignal.FOLLOW,q,Request(text,true,true))
         }
         val dated=period.containsMatchIn(q)
         val explicit=ask.containsMatchIn(q)
         val history=diary.containsMatchIn(q)
         val asked=question.containsMatchIn(q)
         val mine=personal.containsMatchIn(q)
-        if(!explicit && !(asked && (mine || history || dated && !q.contains("你")))){
-            if(!mine || !indirect.containsMatchIn(q) || !likelyRecall(q,open))return null
+        val signal=when{
+            explicit || (asked && (mine || history || dated && !q.contains("你")))->IntentSignal.EXPLICIT
+            mine && indirect.containsMatchIn(q)->IntentSignal.INDIRECT
+            else->return skip
         }
-        if(!dated && !history && !time.containsMatchIn(q))return Request(q,false)
+        if(!dated && !history && !time.containsMatchIn(q))return Input(signal,q,Request(q,false))
         // Keep calendar words intact for the shared date parser, trim spoken filler around the subject.
         val words=tail.replace(q,"").replace(Regex("我有沒有去|我有去|我有沒有|我在|我有|我做了什麼|我做過什麼"),"")
             .replaceFirst(lead,"").replaceFirst(Regex("^(?:想不起來|忘記|忘了|不記得|記不清|回想)"),"").replace(Regex("的?(?:做了什麼|做過什麼|發生什麼事|記了什麼|有什麼事|去了哪裡|有哪些事)$"),"")
-        return Request(words,true)
+        return Input(signal,q,Request(words,true))
+    }
+
+    val threshold=IntentThreshold.BASELINE
+    private val router=AdaptiveRouter(threshold)
+    suspend fun route(input:String,previous:LiveSuggestion?,context:RoutingContext,
+                      memo:IntentReferences,open:()->SentenceEncoder):Choice {
+        val parsed=inspect(input,previous)
+        val path=router.choose(parsed.signal,context){
+            try {
+                currentCoroutineContext().ensureActive()
+                open().use { memo.score(parsed.normalized,it) }
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){null}
+            catch(_:LinkageError){null}
+        }
+        return Choice(path,parsed.request.takeIf { path.maySearch })
+    }
+
+    suspend fun decide(input:String,previous:LiveSuggestion?,open:()->SentenceEncoder):Request? =
+        route(input,previous,RoutingContext(),IntentReferences(),open).request
+}
+
+/** Serial reads. Only constant, public examples are cached. Never key a cache by a user query. */
+internal class IntentReferences {
+    private class Bank {
+        val positive=arrayOfNulls<FloatArray>(LiveIntent.positive.size)
+        val negative=arrayOfNulls<FloatArray>(LiveIntent.negative.size)
+    }
+    @Volatile private var bank=Bank()
+    fun clear(){bank=Bank()}
+
+    suspend fun score(words:String,encoder:SentenceEncoder):IntentScore {
+        val slots=bank
+        val job=currentCoroutineContext()
+        job.ensureActive()
+        val question=encoder.encode(words)
+        fun best(samples:List<String>,slots:Array<FloatArray?>):Float =
+            samples.indices.maxOf { i->
+                job.ensureActive()
+                val v=slots[i] ?: encoder.encode(samples[i]).also { slots[i]=it }
+                Vectors.cosine(question,v)
+            }
+        return IntentScore(best(LiveIntent.positive,slots.positive),best(LiveIntent.negative,slots.negative))
     }
 }

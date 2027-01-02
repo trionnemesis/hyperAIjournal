@@ -1,6 +1,7 @@
 package tw.daybook.pocket
 
 import tw.daybook.memory.PolicyEngine
+import tw.daybook.memory.RecallPath
 import tw.daybook.memory.StopReason
 import tw.daybook.memory.WorkflowReport
 
@@ -43,13 +44,29 @@ internal object LiveHarness {
         null->""
     }
 
+    fun totals(report:WorkflowReport)=with(report){
+        "手機讀取 $reads 次，找到 $offers 筆，分享前核對 $checks 次。"
+    }
+
     fun describe(report:WorkflowReport)=with(report){
         buildString {
-            append("手機讀取 $reads 次，找到 $offers 筆，分享前核對 $checks 次。\n")
+            appendLine(totals(report))
             append("搜尋共 $lookupMs 毫秒，核對共 $verifyMs 毫秒。\n")
             append("已擋下 $blocked 次，中止 $cancelled 次，逾時 $timeouts 次，失敗 $failures 次。")
             if(lastStop!=null)append("\n最近一次未完成的步驟　"+explain(lastStop))
             append("\n僅計本通手機處理，離開草稿後清除。")
         }
+    }
+}
+
+/** Local to a single call. No words, scores or externally supplied identifiers. */
+internal class CallPaths {
+    private val counts=IntArray(RecallPath.entries.size)
+    fun visit(path:RecallPath){counts[path.ordinal]++}
+    private operator fun get(path:RecallPath)=counts[path.ordinal]
+    fun summary(attempts:Int):String = buildString {
+        append("意圖分流　規則 ${get(RecallPath.RULE)}、追問 ${get(RecallPath.FOLLOW)}、語意 ${get(RecallPath.SEMANTIC)}。\n")
+        append("略過 ${get(RecallPath.SKIP)}、請補充 ${get(RecallPath.CLARIFY)}、建議核對 ${get(RecallPath.REVIEW_DECISION)}。\n")
+        append("付費分類請求 $attempts 次。")
     }
 }
