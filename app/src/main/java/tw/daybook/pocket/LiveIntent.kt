@@ -44,6 +44,8 @@ internal object LiveIntent {
             privatePattern.containsMatchIn(input)
     }
 
+    fun unsafe(input:String,q:String)=veto.containsMatchIn(q) || outsideScope(q) || protectedText(input,q)
+
     // Additional evidence is deliberately narrower than the ordinary question grammar.
     private val selfMemory=Regex("^(?:我(?:想不起來?|不記得|記不清|忘了|忘記|想知道|想回想))(?:我|自己|本人)?(?:最愛|最?喜歡|偏好|慣用|愛[吃聽喝看]|(?:最?常|平常)(?:會)?[去吃聽看選點買用喝]|上[次回](?:寫|記)(?:下|過)).{2,48}$")
     private val general=Regex("別人|大家|他們|她們|其他人|同事|朋友|小孩|別家|[他她牠]的|原理|意思|含義|由來|定義|價格|作法|做法|食譜|為什麼|怎麼")
@@ -62,7 +64,7 @@ internal object LiveIntent {
     fun inspect(input:String,previous:LiveSuggestion?):Input {
         if(input.length !in 2..160 || input.any{it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt()})return skip
         val raw=normalize(input)
-        if(veto.containsMatchIn(raw) || outsideScope(raw) || protectedText(input,raw))return skip
+        if(unsafe(input,raw))return skip
         val listening=listenOnly.containsMatchIn(raw)
         val drafting=makeDraft.containsMatchIn(raw)
         val changing=changeTask.find(raw)
@@ -110,11 +112,23 @@ internal object LiveIntent {
         val candidate=inspect(input,null)
         val request=candidate.request ?: return null
         if(candidate.signal!=IntentSignal.INDIRECT || !personalCue(candidate.normalized) || request.follow)return null
+        return localSkill(request)
+    }
+
+    fun localSkill(request:Request):LiveSkill? {
         if(!request.journal)return LiveSkill.CARDS
         if(request.words.isBlank())return null
         return if(Regex("下一步|接下來的計畫|待辦|有何計畫|打算做什麼").containsMatchIn(request.words))
             LiveSkill.PLAN else LiveSkill.SUMMARY
     }
+
+    suspend fun classify(text:String,memo:IntentReferences,open:()->SentenceEncoder):IntentScore? =
+        try {
+            currentCoroutineContext().ensureActive()
+            open().use { memo.score(text,it) }
+        } catch(e:CancellationException){throw e}
+        catch(_:Exception){null}
+        catch(_:LinkageError){null}
 
     val threshold=IntentThreshold.BASELINE
     suspend fun route(input:String,previous:LiveSuggestion?,context:RoutingContext,
@@ -122,12 +136,7 @@ internal object LiveIntent {
         val parsed=inspect(input,previous)
         val personal=parsed.signal==IntentSignal.INDIRECT && personalCue(parsed.normalized)
         val path=MemoryRecovery.route(parsed.signal,context,personal){
-            try {
-                currentCoroutineContext().ensureActive()
-                open().use { memo.score(parsed.normalized,it) }
-            } catch(e:CancellationException){throw e}
-            catch(_:Exception){null}
-            catch(_:LinkageError){null}
+            classify(parsed.normalized,memo,open)
         }
         val suggestion=if(path==RecallPath.CLARIFY || path==RecallPath.REVIEW_DECISION)
             TaskCue.UNCLEAR else parsed.suggestion

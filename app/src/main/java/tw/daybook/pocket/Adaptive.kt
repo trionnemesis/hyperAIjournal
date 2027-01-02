@@ -20,7 +20,7 @@ internal object Adaptive{
             .sortedByDescending{it.second}.take(3).map{it.first}
     }
     fun recommend(rows:List<Confirmed>,query:String,day:LocalDate=LocalDate.now())=
-        rank(rows.filter{it.privacy==Privacy.NORMAL && it.shareable(day)},query.takeLast(160))
+        CardRanking.rank(rows,query,day)
 
     suspend fun propose(summary:String,rows:List<Confirmed>,day:LocalDate=LocalDate.now(),
                         generate:suspend(String)->String):Proposal?{

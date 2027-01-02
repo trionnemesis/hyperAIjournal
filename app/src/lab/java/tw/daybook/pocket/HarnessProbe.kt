@@ -34,6 +34,14 @@ internal object HarnessProbe {
         suspend fun lookup(words:String,expected:Outcome):Pair<Turn<LiveSuggestion>,LiveSuggestion?> {
             val t=checkNotNull(f.begin(Utterance(++seq,words)))
             val result=agent.dispatch(f,t,day,elapsedRealtime())
+            if(result.trace.outcome!=expected){
+                val frame=SpokenIntent.inspect(words,null)
+                step("mismatch",JSONObject().put("turn",seq).put("expected",expected.name)
+                    .put("actual",result.trace.outcome.name).put("calls",result.trace.calls)
+                    .put("signal",frame.input.signal.name).put("rank",CardRanking.rank(cards.rows,words,day).size)
+                    .put("requested",frame.input.request?.let{CardRanking.rank(cards.rows,it.words,day).size} ?: -1)
+                    .put("reads",reads).put("checks",f.snapshot().checks))
+            }
             check(result.trace.outcome==expected)
             return t to result.value
         }

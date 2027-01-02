@@ -52,6 +52,7 @@ class FrozenEvaluationTest {
         val day=LocalDate.of(2027,1,2)
         var missed=0
         var assisted=0
+        var recovered=0
         for((index,example) in Challenge170.cases.withIndex()){
             val row=rows[index].split(' ')
             if(row[8]=="yes")continue
@@ -68,11 +69,21 @@ class FrozenEvaluationTest {
                     else->floatArrayOf(1f,0f)
                 } }
             }
-            val turn=flow.begin(Utterance(1L,question))!!
-            val result=agent.dispatch(flow,turn,day,1L)
+            // Keep the 1.7 opportunity set fixed. In 1.8 these may succeed automatically.
+            val first=flow.begin(Utterance(1L,question))!!
+            val auto=agent.dispatch(flow,first,day,1L)
+            if(auto.trace.calls!=0){
+                assertTrue("Unexpected read for negative case $index",positive)
+                assertEquals(1,auto.trace.calls)
+                recovered++
+            }
+            flow.clear()
+            // Without BGE we must retain one manual fallback even for a newly rescued case.
+            val turn=flow.begin(Utterance(2L,question))!!
+            val result=agent.dispatch(flow,turn,day,1L,routing=RoutingContext(semantic=false))
             assertEquals(Outcome.NO_MATCH,result.trace.outcome)
             assertEquals(0,result.trace.calls)
-            val option=LiveIntent.localOption(question)
+            val option=SpokenIntent.localOption(question)
             if(option!=null){
                 assertTrue("Unexpected offer for negative case $index",positive)
                 val click=flow.requestLocal(turn)!!
@@ -88,5 +99,6 @@ class FrozenEvaluationTest {
         }
         assertEquals(9,missed)
         assertEquals(7,assisted)
+        assertTrue(recovered>=5)
     }
 }

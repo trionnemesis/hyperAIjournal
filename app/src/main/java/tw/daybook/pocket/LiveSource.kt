@@ -37,7 +37,8 @@ internal fun LiveSuggestion.source():LiveSource {
     val turn=checkNotNull(diary)
     return LiveSource.Diary(turn.query,turn.answers.single().hit,text)
 }
-internal fun LiveSuggestion.proposal()=Proposal(this,source().evidence,depth>0)
+internal fun LiveSuggestion.proposal()=if(proactive)Proposal.reminder(this,source().evidence)
+    else Proposal(this,source().evidence,depth>0)
 
 /** Transient user feedback. Neither the excerpt nor the counters enter the journal. */
 internal fun Stats.summary()=if(issued==0)"本通未分享記憶" else buildString {

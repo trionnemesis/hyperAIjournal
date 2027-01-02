@@ -140,11 +140,12 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
 
     // Resolve a turn against actual, distinct registrations in both fixture domains.
     // The scope, preview, verification, issuer and receipt code are shared with 1.6.
+    private val window=ReminderWindow{now}
     private var lastWork:WorkflowTask?=null
     private val jobs=WorkflowTask.entries.filter{it.reads}
     private fun key(task:WorkflowTask)=fixture.name+"."+task.name.lowercase()
     private suspend fun work(action:String):String {
-        val cue=if(action=="LOCAL_SEARCH")TaskCue.FACT else TaskCue.valueOf(action.removePrefix("WORK_"))
+        val hint=action.startsWith("HINT_")
         val current=if(action=="LOCAL_SEARCH"){
             agent.requestLocal(checkNotNull(turn))?.turn ?: return "blocked"
         }else agent.begin(Utterance(++count,fixture.question)) ?: return "blocked"
@@ -155,7 +156,7 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
                 if(q.linked && previous==null)error("no source")
                 item=if(q.linked)checkNotNull(previous) else if(job==WorkflowTask.FACT)
                     fixture.source.first() else fixture.source.last()
-                Proposal(item,evidence(),q.linked)
+                if(hint)Proposal.reminder(item,evidence()) else Proposal(item,evidence(),q.linked)
             }
         }
         val skills=jobs.map { job->
@@ -165,6 +166,11 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
         val before=reads
         var choice:TaskChoice?=null
         val answer=agent.dispatch(registry,current){_,parent->
+            val cue=when{
+                hint->if(window.tryStart(action,scope.mode==Mode.LIVE,agent.waiting))TaskCue.FACT else TaskCue.BLOCKED
+                action=="LOCAL_SEARCH"->TaskCue.FACT
+                else->TaskCue.valueOf(action.removePrefix("WORK_"))
+            }
             AdaptiveWorkflow.select(cue,lastWork.takeIf {parent!=null}).also{choice=it}.takeIf {it.task.reads}
         }
         val trace=answer.trace
@@ -183,10 +189,17 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
     }
 
     private suspend fun act(action:String):String {
-        if(action.startsWith("WORK_") || action=="LOCAL_SEARCH")return work(action)
+        if(action.startsWith("WORK_") || action.startsWith("HINT_") || action=="LOCAL_SEARCH")return work(action)
         if(action in setOf("ROUTE_CLEAR","ROUTE_NEXT","ROUTE_BLOCK","ROUTE_VAGUE","ROUTE_OFFLINE",
             "ROUTE_POWER","ROUTE_STRONG","ROUTE_WEAK","ROUTE_CLOSE","ROUTE_ERROR"))return lookup(action)
         when(action){
+            "OPT_IN","OPT_OUT"->{
+                agent.clear()
+                window.enable(action=="OPT_IN")
+                return if(window.enabled)"on" else "off"
+            }
+            "COOLDOWN"->{now+=30_000;return "elapsed"}
+            "ATTEMPTS"->return window.attempts.toString()
             "PROBES"->return probes.toString()
             "PATH"->return checkNotNull(lastPath).name.lowercase()
             "ASK","MORE","PRIVATE","LOCAL","LATE_ASK","INTERRUPT","REDISPATCH","REPLACE",
@@ -248,7 +261,7 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
                 if(!agent.receipt(if(action=="STALE")old else id,action!="TIMEOUT"))return "ignored"
                 return if(action=="TIMEOUT")"unconfirmed" else "received"
             }
-            "CLOSE"->{agent.close();return "closed"}
+            "CLOSE"->{window.close();agent.close();return "closed"}
             else->error("unknown fixture action")
         }
     }
@@ -264,6 +277,7 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
         check(registeredCalls==reads)
         val stats=agent.stats
         check(!stats.waiting && stats.received+stats.unconfirmed==issues)
+        window.close()
         agent.close()
         val report=agent.snapshot()
         check(report.stats==stats && report.reads==reads && report.checks==checks)
@@ -276,14 +290,18 @@ object Replay {
     fun run():List<String> {
         val rows=checkNotNull(javaClass.getResourceAsStream("/replay.txt")).bufferedReader().use { it.readLines() }
             .map{it.trim()}.filter{it.isNotEmpty() && !it.startsWith('#')}
+        return run(rows)
+    }
+    internal fun run(rows:List<String>):List<String> {
         checkFrozen(rows.take(76),"c9f16b23e2fd6ecfc727960719cefa7871a65ea79c3cbd214c8d70daaac0fd6e")
+        checkFrozen(rows.take(88),"e2b29c38d89e6cce2bab911862d281facef1f1e35d23a2b922e35f69edc64d90")
         val ids=mutableSetOf<String>()
         return rows.flatMap { line->
             val (id,budget,script)=line.split(" | ").also {require(it.size==3)}
             require(id.matches(Regex("[a-z_]+")) && ids.add(id))
             val steps=script.split(' ')
             listOf(Playback(journal).run(id,budget,steps),Playback(handover).run(id,budget,steps))
-        }.also {check(ids.size>=76)}
+        }.also {check(ids.size>=88)}
     }
     @JvmStatic fun main(args:Array<String>){
         val file=File(args.single(),"reports/replay/summary.json")
@@ -291,14 +309,25 @@ object Replay {
         file.writeText("""{"passed":0,"complete":false}""")
         val routing=RoutingReplay.run()
         val continuous=ContinuousReplay.run()
+        val intelligence=IntelligenceReplay.run()
         val runs=run()
-        file.writeText(runs.joinToString(",\n","""{"passed":${runs.size},"complete":true,"routing":$routing,"evaluation":$continuous,"runs":[
+        file.writeText(runs.joinToString(",\n","""{"passed":${runs.size},"complete":true,"routing":$routing,"evaluation":$continuous,"intelligence":$intelligence,"runs":[
 ""","\n]}\n"))
         println("PASS ${runs.size} replays across journal and handover")
     }
 }
 
 class ReplayTest {
+    @Test fun newScriptsAppendWithoutWeakeningReleasedCases(){
+        val old=checkNotNull(javaClass.getResourceAsStream("/replay.txt")).bufferedReader().use { it.readLines() }
+            .map{it.trim()}.filter{it.isNotEmpty() && !it.startsWith('#')}.take(88)
+        val extension="extra_review | 1/1 | OPT_IN=on HINT_ONE=fact PREVIEW=open CONFIRM=issued ACK=received CLOSE=closed"
+        val runs=Replay.run(old+extension)
+        check(runs.size==178 && runs.takeLast(2).all { "\"case\":\"extra_review\"" in it })
+        val edited=old.toMutableList().apply { this[87]=extension }
+        val invalid=runCatching { Replay.run(edited) }
+        check(invalid.exceptionOrNull()?.message=="Frozen evaluation input changed")
+    }
     @Test fun aWrongToolCountFailsEvenWhenTheAnswerMatches(){
         val case=listOf("ASK=match","PREVIEW=open","CONFIRM=issued","ACK=received")
         val result=runCatching{Playback(handover).run("budget","1/0",case)}
@@ -306,7 +335,7 @@ class ReplayTest {
     }
     @Test fun repeatableAndNoPayloadInReport(){
         val first=Replay.run()
-        check(first==Replay.run() && first.size>=152)
+        check(first==Replay.run() && first.size>=176)
         check(first.none{it.contains("烏龍茶") || it.contains("風扇") || it.contains("還有嗎")})
     }
 }

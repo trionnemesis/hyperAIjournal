@@ -38,7 +38,15 @@ class Evidence(val revision:Any,val text:String,val access:Access,val until:Loca
     }
 }
 
-class Proposal<T:Any>(val context:T,val evidence:Evidence,val follow:Boolean=false)
+class Proposal<T:Any> private constructor(
+    val context:T,val evidence:Evidence,val follow:Boolean,internal val reminder:Boolean
+) {
+    constructor(context:T,evidence:Evidence,follow:Boolean=false):this(context,evidence,follow,false)
+    companion object {
+        /** A hidden offer requires an explicit preview and can never seed a later query. */
+        fun <T:Any> reminder(context:T,evidence:Evidence)=Proposal(context,evidence,false,true)
+    }
+}
 internal class Anchor<T:Any>(val proposal:Proposal<T>,val at:Long,val depth:Int)
 class Turn<T:Any> internal constructor(val input:Utterance,internal val scope:SessionScope,
     internal val parent:Anchor<T>?) {
@@ -82,7 +90,8 @@ class MemorySession<T:Any>(
         val now=clock()
         return at>=0 && now>=at && now-at<limit
     }
-    private fun parentAllowed(a:Anchor<T>)=fresh(a.at) && a.depth<limits.maxFollowUps &&
+    internal val requiresTap get()=anchor?.proposal?.reminder==true
+    private fun parentAllowed(a:Anchor<T>)=!a.proposal.reminder && fresh(a.at) && a.depth<limits.maxFollowUps &&
         a.proposal.evidence.allowed(false,today())
 
     fun begin(input:Utterance):Turn<T>? {
@@ -140,7 +149,10 @@ class MemorySession<T:Any>(
         return Preview(item,scope,at,selected).also {preview=it}
     }
     fun cancel(item:Preview){
-        if(preview===item)preview=null
+        if(preview===item){
+            if(item.scope.mode==Mode.LIVE && requiresTap)consumed=true
+            preview=null
+        }
         if(verifying===item)verifying=null
     }
     private fun allowed(item:Preview)=!waiting && item.scope==scope() && fresh(item.at) &&

@@ -9,6 +9,7 @@ import tw.daybook.memory.Mode
 import tw.daybook.memory.Outcome
 import tw.daybook.memory.RoutingContext
 import tw.daybook.memory.RecallPath
+import tw.daybook.memory.ReminderWindow
 import tw.daybook.memory.DecisionApproval
 import tw.daybook.memory.WorkflowTask
 import tw.daybook.memory.UserLookup
@@ -729,6 +730,8 @@ class MainActivity : BookActivity() {
         val lookup=secondary("暫停送音 · 手動查詢"){pauseLive()}.apply{isEnabled=false}
         private val references=IntentReferences()
         private val paths=CallPaths()
+        private val reminders=ReminderWindow(SystemClock::elapsedRealtime)
+        private var notices=0
         private val approvals=DecisionApproval(SystemClock::elapsedRealtime)
         private var decisionDialog:android.app.AlertDialog?=null
         private var reviewRequested=false
@@ -771,9 +774,36 @@ class MainActivity : BookActivity() {
         private var lateCaption:((String)->Unit)?=null
         val toggle=secondary(if(enabled)"自動找記憶 · 開" else "自動搜尋已關閉"){toggleAgent()}
             .apply {isEnabled=skills.isNotEmpty()}
+        private val reminderSwitch=secondary("開啟這通的情境提醒"){toggleReminders()}.apply {
+            filterTouchesWhenObscured=true
+            isEnabled=false
+        }
+        val reminderBox=Column().apply {
+            isGone=LiveSkill.CARDS !in skills
+            add(reminderSwitch)
+            add(label("說到想再做的事時，手機只查一般卡。最多提醒兩次，點預覽才顯示內容。",13,muted),top=4)
+        }
+        fun connected(){
+            lookup.isEnabled=true
+            reminderSwitch.isEnabled=suggestCards
+        }
+        private fun setReminders(value:Boolean){
+            reminders.enable(value && suggestCards)
+            reminderSwitch.text=if(reminders.enabled)"關閉這通的情境提醒" else "開啟這通的情境提醒"
+            reminderSwitch.isEnabled=suggestCards && lookup.isEnabled
+        }
+        private fun toggleReminders(){
+            if(!foreground() || live==null || lookup.isGone || !lookup.isEnabled || !suggestCards)return
+            if(pending){toast("請等上次分享確認。");return}
+            // New consent applies only to utterances received after this gesture.
+            resetAgent()
+            setReminders(!reminders.enabled)
+            hint.text=if(reminders.enabled)"這通已開啟情境提醒。記憶仍需逐筆同意才分享。" else "這通已關閉情境提醒。"
+        }
         private fun toggleAgent(){
             enabled=!enabled
             resetAgent()
+            setReminders(false)
             toggle.text=if(enabled)"自動找記憶 · 開" else "自動找記憶 · 關"
             if(!pending)hint.text=if(enabled)"下次提問時，手機會幫你找。" else "本通已關閉自動搜尋。仍可暫停後手選。"
         }
@@ -800,7 +830,8 @@ class MainActivity : BookActivity() {
             watchdog?.cancel()
             session.close()
             references.clear()
-            lastRoutes=paths.summary(approvals.calls)
+            lastRoutes=paths.summary(approvals.calls,reminders.attempts,notices)
+            reminders.close()
             return session.snapshot().copy(recent=emptyList())
         }
         private fun foreground()=started && !isFinishing && !isDestroyed && screen==Screen.CALL &&
@@ -831,6 +862,7 @@ class MainActivity : BookActivity() {
                 if(manual==null)delay(650)
                 if(!current())return@launch
                 var lookedUp=false
+                var proactive=false
                 var path=RecallPath.SKIP
                 var task=WorkflowTask.STOP
                 val execution=try{
@@ -839,19 +871,22 @@ class MainActivity : BookActivity() {
                             if(!current())throw CancellationException()
                             agent.dispatch(session,ticket,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),skills,
                                 routing(call),references,{choice->path=choice;paths.visit(choice)},
-                                {chosen->task=chosen;paths.visit(chosen)},manual){
+                                {chosen->task=chosen;paths.visit(chosen)},manual,reminders,{proactive=true}){
                                 if(!current())throw CancellationException()
                                 if(manual!=null)paths.assisted()
                                 lookedUp=true
-                                if(!pending)hint.text=""
-                                inline.isGone=false
-                                inline.add(label("正在手機找記憶…",14,teal))
+                                if(!proactive){
+                                    if(!pending)hint.text=""
+                                    inline.isGone=false
+                                    inline.add(label("正在手機找記憶…",14,teal))
+                                }
                             }
                         }
                     }
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){null}
                 if(!isActive)return@launch
+                if(proactive && execution?.value==null)return@launch
                 if(execution==null && !session.hasTurn && foreground() && enabled && !lookup.isGone &&
                     live===call && folder==vault.tree){
                     inline.removeAllViews()
@@ -865,7 +900,7 @@ class MainActivity : BookActivity() {
                 if(result==null){
                     if(manual==null && !lookedUp && !pending && execution?.trace?.outcome==Outcome.NO_MATCH &&
                         !path.maySearch){
-                        val option=LiveIntent.localOption(input.words)
+                        val option=SpokenIntent.localOption(input.words)
                         if(option!=null && option in skills){
                             inline.isGone=false
                             inline.add(label("要找自己的記錄嗎？只查${option.title}，不會自動分享。",14,teal))
@@ -929,12 +964,26 @@ class MainActivity : BookActivity() {
                     inline.add(button("$title · 預覽") preview@{
                         if(!current() || dialog!=null)return@preview
                         if(pending){toast("請等上次分享確認。");return@preview}
-                        present(call,folder,source,session.preview(ticket),title,::current)
+                        present(call,folder,source,session.preview(ticket),title,current=::current)
                     })
                     inline.add(label("手機搜尋 · ${used.title}　尚未分享。可問「還有別的嗎？」",13,teal),top=6)
                 }
                 if(session.stats.issued>=LiveHarness.SHARE_LIMIT){
                     inline.add(label(LiveHarness.explain(StopReason.SHARE_LIMIT),14,muted))
+                    return@launch
+                }
+                if(result.proactive){
+                    if(!reminders.enabled || pending || used!=LiveSkill.CARDS)return@launch resetAgent()
+                    notices++
+                    inline.add(button("有一筆相關記憶 · 預覽"){
+                        if(current() && !pending && dialog==null && reminders.enabled)
+                            present(call,folder,source,session.preview(ticket),"情境提醒",reminder=true,current=::current)
+                    }.apply {
+                        filterTouchesWhenObscured=true
+                        isEnabled=false
+                        postDelayed({if(isAttachedToWindow && current() && reminders.enabled)isEnabled=true},450)
+                    })
+                    inline.add(secondary("略過這次"){if(current())resetAgent()},top=6)
                     return@launch
                 }
                 val item=if(quick && !pending && used==LiveSkill.CARDS && result.card!=null)
@@ -967,7 +1016,7 @@ class MainActivity : BookActivity() {
         }
 
         private fun present(call:LiveLink,folder:Uri,source:LiveSource,item:MemoryPreview?,
-                            why:String,current:()->Boolean){
+                            why:String,reminder:Boolean=false,current:()->Boolean){
             if(item==null){
                 toast(if(session.stats.issued>=LiveHarness.SHARE_LIMIT)LiveHarness.explain(StopReason.SHARE_LIMIT)
                     else "這筆預覽已失效或仍在核對，請重新查詢。")
@@ -987,10 +1036,21 @@ class MainActivity : BookActivity() {
                     prompt.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     prompt.setOnDismissListener {
                         if(!accepted)session.cancel(item)
-                        if(dialog===prompt)dialog=null
+                        if(dialog===prompt){
+                            dialog=null
+                            if(!accepted && reminder && current()){
+                                resetAgent()
+                                hint.text="這筆未分享。"
+                            }
+                        }
                     }
                     prompt.show()
-                    prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured=true
+                    prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).apply {
+                        filterTouchesWhenObscured=true
+                        isEnabled=false
+                        postDelayed({if(isAttachedToWindow && dialog===prompt && current() && !pending)
+                            isEnabled=true},450)
+                    }
                 }
         }
 
@@ -1045,11 +1105,19 @@ class MainActivity : BookActivity() {
                 "paused"->{
                     lookup.visibility=View.GONE
                     toggle.isGone=true
+                    reminderBox.isGone=true
                     review(reviewRequested,requestedPreview)
                     // Keep the existing end button visible. No need to unmute to create a draft.
                     holder.post{scroll.smoothScrollTo(0,(holder.top-dp(164)).coerceAtLeast(0))}
                 }
-                "resumed"->{lookup.visibility=View.VISIBLE;lookup.isEnabled=true;toggle.isGone=false;hint.text="已恢復送音。";scroll.smoothScrollTo(0,0)}
+                "resumed"->{
+                    lookup.visibility=View.VISIBLE
+                    connected()
+                    toggle.isGone=false
+                    reminderBox.isGone=LiveSkill.CARDS !in skills
+                    hint.text="已恢復送音。"
+                    scroll.smoothScrollTo(0,0)
+                }
                 "pending"->if(pending)hint.setText(R.string.live_pending)
                 "shared","unconfirmed"->{
                     val before=session.stats.received
@@ -1090,6 +1158,10 @@ class MainActivity : BookActivity() {
                     try{
                         if(automatic)delay(280)
                         val topic=query.text.toString()
+                        if(automatic && !SpokenIntent.maySuggestPaused(topic)){
+                            if(current())hint.text="已暫停送音。需要時可手動選一筆記憶。"
+                            return@launch
+                        }
                         val cards=withContext(Dispatchers.IO){
                             val all=store.read().rows
                             if(automatic && all.none{it.privacy==Privacy.NORMAL && it.shareable()})null
@@ -1120,7 +1192,7 @@ class MainActivity : BookActivity() {
                                     if(dialog!=null)return@selectCard
                                     val source=LiveSource.Card(item)
                                     val why=if(automatic)"一般記憶 · 手機推薦" else "你選取的記憶 · ${item.privacy.title}"
-                                    present(call,folder,source,session.manual(source.evidence,selected=!automatic),why,::current)
+                                    present(call,folder,source,session.manual(source.evidence,selected=!automatic),why,current=::current)
                                 },top=8)
                             }
                             if(found.size>limit)list.add(link("顯示更多"){draw(keyword,limit+8)})
@@ -1298,12 +1370,13 @@ class MainActivity : BookActivity() {
         stack.add(end,52,top=10)
         stack.add(panel.inline,top=10)
         stack.add(panel.hint,top=8)
+        stack.add(panel.reminderBox,top=8)
         stack.add(panel.holder,top=8)
         stack.add(label("結束後只根據你的發言整理，可在儲存前校對。",14,muted),top=10)
         try {
             live=LiveLink(root,code,{
                 end.text="結束並整理日記"
-                panel.lookup.isEnabled=true
+                panel.connected()
                 mine.text="今天有什麼想記下來？"
                 val startTime=SystemClock.elapsedRealtime()
                 timerJob=scope.launch {

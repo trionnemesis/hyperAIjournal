@@ -147,6 +147,10 @@ class WorkflowEngine<T : Any>(
 
     fun preview(ticket: Turn<T>, inline: Boolean = false): Preview? {
         if (!current(ticket) || phase != WorkflowPhase.OFFERED) return null
+        if (inline && session.requiresTap) {
+            log.record(Stage.PREVIEW, StopReason.PERMISSION)
+            return null
+        }
         val item = session.preview(ticket) ?: return null
         return review(item, inline)
     }

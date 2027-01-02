@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory=$true,ParameterSetName='Receipt')]
     [string]$Receipt
 )
-# Read only the isolated lab's numeric receipt. Does not start an activity or access the diary app.
+# Read only the isolated lab receipt. Does not start an activity or access the diary app.
 $ErrorActionPreference='Stop'
 if($PSCmdlet.ParameterSetName -eq 'Device'){
     $text=@(& $Adb shell run-as tw.daybook.pocket.lab cat files/rag.jsonl)
@@ -14,14 +14,23 @@ if($PSCmdlet.ParameterSetName -eq 'Device'){
     if((Get-Item -LiteralPath $Receipt).Length -gt 262144){throw 'Unexpected receipt size'}
     $text=@(Get-Content -Encoding UTF8 -LiteralPath $Receipt)
 }
-if($text.Count -lt 80 -or $text.Count -gt 120){throw 'Unexpected event count'}
+if($text.Count -lt 80 -or $text.Count -gt 246){throw 'Unexpected event count'}
 try{$items=@($text|ForEach-Object{ConvertFrom-Json -InputObject $_ -ErrorAction Stop})}
 catch{throw 'Invalid lab output'}
 # Keep the 1.7 sequence explicit. This checks consistency, not device attestation.
 $phases=@('NO_INTERNET','caption','card','intent','diary','veto','consent','simulated_receipts',
           'skills','workflow','adaptive_eval','adaptive_flow') + @('score170')*72 +
           @('delta170')*3 + @('gate170','tasks170','manual170','network','PASS')
-if($items.Count -ne $phases.Count){throw 'Run live170 to completion first'}
+$new=$items[0].mode -ceq 'live180'
+$baseline=$items[0].mode -ceq 'baseline180'
+if($new){
+    $phases=$phases[0..($phases.Count-3)] + @('intent180')*120 + @('enc180') + @('rank180')*32 +
+        @('reminder180','network','PASS')
+}
+if($baseline){
+    $phases=@('NO_INTERNET') + @('intent180')*120 + @('enc180') + @('rank180')*32 + @('network','PASS')
+}
+if($items.Count -ne $phases.Count){throw 'Run live180 or live170 to completion first'}
 $stages=@{}
 for($i=0;$i -lt $phases.Count;$i++){
     $item=$items[$i]
@@ -38,8 +47,55 @@ function Assert-LabFields($Event,[hashtable]$Expected){
         }
     }
 }
-if($items[0].mode -cne 'live170'){throw 'Expected live170'}
+if(!$new -and !$baseline -and $items[0].mode -cne 'live170'){throw 'Expected live180 or live170'}
 Assert-LabFields $stages.network @{tx=0;rx=0}
+if($new -or $baseline){
+    # Bind both labs to the same frozen numeric outcomes, without card or query text.
+    $path=Join-Path (Split-Path $PSScriptRoot) 'memory-core/src/test/resources/intelligence-180.txt'
+    $paired=@(Get-Content -LiteralPath $path -Encoding UTF8|Where-Object {$_ -and !$_.StartsWith('#')})
+    $digest=[Security.Cryptography.SHA256]::Create()
+    try{
+        $hash=$digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($paired -join [char]10))
+        if($paired.Count -ne 152 -or [BitConverter]::ToString($hash).Replace('-','') -ne '08c49be82d39e7a513493339de01ce81fe199959b3c4027e538d8b0f582f4f17'){
+            throw 'Frozen 1.8 receipt changed'
+        }
+    }finally{$digest.Dispose()}
+    function Test-IntelligenceKeys($Row,[string[]]$Fields){
+        $keys=@('stage','thermal','pssKiB') + $Fields
+        if(($Row.PSObject.Properties.Name | Where-Object {$_ -cnotin $keys}) -or
+           ($keys | Where-Object {$_ -cnotin $Row.PSObject.Properties.Name})){throw 'Unexpected 1.8 row shape'}
+    }
+}
+if($baseline){
+    $encodes=16
+    for($i=0;$i -lt 120;$i++){
+        $a=$items[1+$i]
+        $ref=$paired[$i].Split(' ')
+        Test-IntelligenceKeys $a @('i','yes','no','label','before','signal','path')
+        Assert-LabFields $a @{i=$i;label=($ref[2] -ceq '1');before=($ref[6] -ceq '1')}
+        if($a.signal -ceq 'INDIRECT'){$encodes++}
+        if($a.yes -isnot [string] -or $a.no -isnot [string] -or $a.yes -cne $ref[3] -or
+           $a.no -cne $ref[4] -or $a.signal -cne $ref[5] -or
+           $a.path -cnotin @('RULE','SEMANTIC','CLARIFY','SKIP') -or
+           $a.before -ne ($a.path -cin @('RULE','SEMANTIC'))){throw "Changed baseline intent $i"}
+    }
+    Test-IntelligenceKeys $stages.enc180 @('encoded')
+    Assert-LabFields $stages.enc180 @{encoded=$encodes}
+    for($i=0;$i -lt 32;$i++){
+        $a=$items[122+$i]
+        $ref=$paired[120+$i].Split(' ')
+        $keys=@('i','expected','order')
+        if($i -lt 22){
+            $keys+=@('live','read')
+            Assert-LabFields $a @{live=[int]$ref[5];read=[int]$ref[7]}
+        }
+        Test-IntelligenceKeys $a $keys
+        Assert-LabFields $a @{i=$i;expected=[int]$ref[2]}
+        if($a.order -isnot [string] -or $a.order -cne $ref[3]){throw "Changed baseline rank $i"}
+    }
+    [pscustomobject]@{Split='1.7 baseline';Cases=120;Rankings=32;Encodes=$encodes}
+    return
+}
 Assert-LabFields $stages.veto @{staleCard=$true;hiddenSource=$true;expired=$true;cancelled=$true}
 Assert-LabFields $stages.consent @{cancelled=$true;duplicateBlocked=$true;revisionBlocked=$true;follow=$true}
 Assert-LabFields $stages.simulated_receipts @{
@@ -115,3 +171,64 @@ Assert-LabFields $stages.gate170 @{
     challenge=($totals.challenge.After-$totals.challenge.Before)
 }
 foreach($split in 'calibration','regression','challenge'){$totals[$split]}
+if(!$new){return}
+$trials=@($items|Where-Object stage -CEQ 'intent180')
+$rankings=@($items|Where-Object stage -CEQ 'rank180')
+$encodes=16
+$old=0
+$now=0
+$miss=0
+$falseReads=0
+for($i=0;$i -lt 120;$i++){
+    $a=$trials[$i]
+    $ref=$paired[$i].Split(' ')
+    Test-IntelligenceKeys $a @('i','yes','no','label','hit','cue','signal','path')
+    Assert-LabFields $a @{i=$i;label=($ref[2] -ceq '1');hit=($ref[10] -ceq '1')}
+    foreach($k in 'yes','no','signal','cue','path'){if($a.$k -isnot [string]){throw "Type mismatch at $i"}}
+    if($ref[0] -cne 'I' -or $ref[1] -cne "$i" -or $a.yes -cne $ref[3] -or $a.no -cne $ref[4] -or
+       $a.signal -cne $ref[7] -or $a.cue -cne $ref[8] -or $a.path -cne $ref[9]){throw "Intent mismatch at $i"}
+    if($a.signal -ceq 'INDIRECT'){$encodes++}
+    if($a.label){
+        if($ref[6] -ceq '1'){$old++;if(!$a.hit){throw "Lost intent at $i"}}
+        if($a.hit){$now++}else{$miss++}
+    }elseif($a.hit){$falseReads++;if($ref[6] -ceq '0'){throw "New false read at $i"}}
+    if($i -eq 71 -or $i -eq 119){
+        $min=if($i -eq 71){5}else{3}
+        if($now-$old -lt $min){throw 'Insufficient 1.8 recovery'}
+        $name=if($i -eq 71){'1.8 historical'}else{'1.8 spoken'}
+        [pscustomobject]@{Split=$name;Cases=$(if($i -eq 71){72}else{48});Before=$old;After=$now;Missed=$miss;FalseReads=$falseReads}
+        $old=0;$now=0;$miss=0;$falseReads=0
+    }
+}
+Test-IntelligenceKeys $stages.enc180 @('encoded')
+Assert-LabFields $stages.enc180 @{encoded=$encodes}
+Test-IntelligenceKeys $stages.reminder180 @('positive','quiet','attempts','offers','reads','issued','hidden','declined')
+Assert-LabFields $stages.reminder180 @{
+    positive=6;quiet=14;attempts=2;offers=1;reads=2;issued=0;hidden=$true;declined=$true
+}
+$old=0
+$now=0
+$noTarget=0
+for($i=0;$i -lt 32;$i++){
+    $row=$rankings[$i]
+    $ref=$paired[120+$i].Split(' ')
+    $keys=@('i','expected','order')
+    if($i -lt 22){
+        $keys+=@('live','read')
+        Assert-LabFields $row @{live=[int]$ref[6];read=[int]$ref[8]}
+    }
+    Test-IntelligenceKeys $row $keys
+    Assert-LabFields $row @{i=$i;expected=[int]$ref[2]}
+    if($ref[0] -cne 'R' -or $ref[1] -cne "$i" -or $row.order -isnot [string] -or
+       $row.order -cne $ref[4]){throw "Rank mismatch at $i"}
+    if($row.expected -eq -1){
+        $noTarget++
+        if($row.order -cne '-'){throw "Unexpected offer at $i"}
+    }else{
+        if($ref[3].Split(',')[0] -ceq $ref[2]){$old++}
+        if($row.order.Split(',')[0] -ceq $ref[2]){$now++}
+        elseif($ref[3].Split(',')[0] -ceq $ref[2]){throw "Lost top hit at $i"}
+    }
+}
+if($now-$old -lt 3 -or $noTarget -ne 10){throw 'Insufficient top-hit gain'}
+[pscustomobject]@{Split='1.8 rank';Cases=32;Before=$old;After=$now;Missed=(32-$noTarget-$now);FalseReads=0}

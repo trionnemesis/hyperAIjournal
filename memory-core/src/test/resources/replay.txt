@@ -79,3 +79,16 @@ work_budget | 1/0 | ONE_READ=changed WORK_SUMMARY=summary WORK_PRIOR_PLAN=denied
 work_manual | 1/1 | WORK_UNCLEAR=clarify LOCAL_SEARCH=fact LOCAL_SEARCH=blocked PREVIEW=open CONFIRM=issued ACK=received
 work_revoke | 0/0 | WORK_UNCLEAR=clarify DISABLE=changed LOCAL_SEARCH=blocked
 work_edit | 2/1 | WORK_SUMMARY=summary WORK_PRIOR_PLAN=plan PREVIEW=open EDIT=changed CONFIRM=blocked
+# 1.8 reminders share ordinary workflow policy. Deliberate previews only, no implicit follow-ups.
+hint_default | 0/0 | HINT_ONE=stop ATTEMPTS=0 PREVIEW=blocked
+hint_private | 1/0 | OPT_IN=on HINT_ONE=fact DIRECT=blocked PREVIEW=open CANCEL=cancelled CONFIRM=blocked PREVIEW=blocked
+hint_decline | 1/0 | OPT_IN=on HINT_ONE=fact WORK_MORE=stop PREVIEW=blocked
+hint_deliver | 1/1 | OPT_IN=on HINT_ONE=fact PREVIEW=open CONFIRM=issued ACK=received WORK_MORE=stop
+hint_throttle | 2/0 | OPT_IN=on HINT_ONE=fact HINT_TWO=stop COOLDOWN=elapsed HINT_ONE=stop HINT_TWO=fact ATTEMPTS=2
+hint_limit | 2/0 | OPT_IN=on HINT_ONE=fact COOLDOWN=elapsed HINT_TWO=fact OPT_OUT=off OPT_IN=on COOLDOWN=elapsed HINT_THREE=stop ATTEMPTS=2
+hint_revoke | 1/0 | OPT_IN=on HINT_ONE=fact PREVIEW=open OPT_OUT=off CONFIRM=blocked OPT_IN=on COOLDOWN=elapsed HINT_ONE=stop
+hint_disabled | 0/0 | OPT_IN=on DISABLE=changed HINT_ONE=denied ATTEMPTS=0 PREVIEW=blocked
+hint_changed | 1/1 | OPT_IN=on HINT_ONE=fact PREVIEW=open EDIT=changed CONFIRM=blocked
+hint_expired | 1/0 | OPT_IN=on HINT_ONE=fact PREVIEW=open WAIT=expired CONFIRM=blocked
+hint_pending | 1/1 | OPT_IN=on WORK_FACT=fact PREVIEW=open CONFIRM=issued HINT_ONE=stop ATTEMPTS=0 ACK=received
+hint_close | 1/0 | OPT_IN=on HINT_ONE=fact PREVIEW=open CLOSE=closed OPT_IN=off CONFIRM=blocked

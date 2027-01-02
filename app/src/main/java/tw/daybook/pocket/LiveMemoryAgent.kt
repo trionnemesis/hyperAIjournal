@@ -9,6 +9,7 @@ import tw.daybook.memory.AdaptiveWorkflow
 import tw.daybook.memory.TaskCue
 import tw.daybook.memory.UserLookup
 import tw.daybook.memory.WorkflowTask
+import tw.daybook.memory.ReminderWindow
 import tw.daybook.memory.RecallPath
 import tw.daybook.memory.RoutingContext
 import tw.daybook.memory.MemorySession
@@ -28,10 +29,11 @@ internal fun Cards.liveShelf(shelf:MemoryShelf,day:LocalDate):MemoryShelf {
 
 internal data class LiveSuggestion(
     val topic:String,val at:Long,val depth:Int,
-    val card:Confirmed?=null,val diary:RecallTurn?=null,val seen:Set<UUID> = emptySet()
+    val card:Confirmed?=null,val diary:RecallTurn?=null,val seen:Set<UUID> = emptySet(),
+    val proactive:Boolean=false
 ) {
     companion object { val limits=tw.daybook.memory.Limits() }
-    init { require((card!=null) != (diary!=null)) }
+    init { require((card!=null) != (diary!=null));require(!proactive || card!=null && depth==0) }
     val text:String get()=card?.body ?: diary!!.answers.single().hit.let { hit->
         (hit.note.day.toString()+"  "+hit.passage.replace(Regex("""\s+""")," ")).take(120).trimEnd { it.isHighSurrogate() }
     }
@@ -65,7 +67,7 @@ internal enum class LiveSkill(val id:String,val tool:String,val title:String) {
 
 /** Planning gets a query, never a file handle, model or consent capability. */
 private sealed interface Lookup
-private class CardQuery(val topic:String,val follow:Boolean):Lookup
+private class CardQuery(val topic:String,val follow:Boolean,val proactive:Boolean=false):Lookup
 private class DiaryQuery(val spec:RecallQuery):Lookup
 
 internal class LiveMemoryAgent(
@@ -85,13 +87,14 @@ internal class LiveMemoryAgent(
         flow:WorkflowEngine<LiveSuggestion>,ticket:Turn<LiveSuggestion>,day:LocalDate,now:Long,
         selected:Set<LiveSkill> = LiveSkill.defaults,routing:RoutingContext=RoutingContext(),
         memo:IntentReferences=IntentReferences(),onRoute:(RecallPath)->Unit={},
-        onTask:(WorkflowTask)->Unit={},manual:UserLookup<LiveSuggestion>?=null,onLookup:()->Unit={}
+        onTask:(WorkflowTask)->Unit={},manual:UserLookup<LiveSuggestion>?=null,
+        reminders:ReminderWindow?=null,onReminder:()->Unit={},onLookup:()->Unit={}
     ):SkillResult<LiveSuggestion> {
         return flow.dispatch(registry(day,now,selected,onLookup,routing.semantic),ticket) route@{input,last->
             if(manual!=null){
-                val skill=LiveIntent.localOption(input.words)
+                val skill=SpokenIntent.localOption(input.words)
                 if(manual.turn!==ticket || last!=null || skill==null || skill !in selected)return@route null
-                val local=LiveIntent.inspect(input.words,null).request ?: return@route null
+                val local=SpokenIntent.inspect(input.words,null).input.request ?: return@route null
                 val selectedPlan=plan(local,null,day,onTask=onTask)
                 val correct=when(selectedPlan){
                     is CardQuery->skill==LiveSkill.CARDS
@@ -100,9 +103,17 @@ internal class LiveMemoryAgent(
                 }
                 return@route selectedPlan.takeIf {correct}
             }
-            val previous=last?.takeIf { it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
-            val choice=withContext(Dispatchers.IO){LiveIntent.route(input.words,previous,routing,memo,open)}
+            val previous=last?.takeIf { !it.proactive && it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
+            val frame=SpokenIntent.inspect(input.words,previous)
+            val choice=withContext(Dispatchers.IO){SpokenIntent.route(frame,routing,memo,open)}
             if(!flow.current(ticket))return@route null
+            val topic=frame.topic
+            if(topic!=null && choice.path==RecallPath.SKIP &&
+                reminders?.tryStart(topic,routing.semantic && LiveSkill.CARDS in selected,flow.waiting)==true){
+                onReminder()
+                onTask(WorkflowTask.FACT)
+                return@route CardQuery(topic,false,proactive=true)
+            }
             onRoute(choice.path)
             plan(choice.request,previous,day,choice.suggestion,onTask)
         }
@@ -144,7 +155,7 @@ internal class LiveMemoryAgent(
     }
 
     private suspend fun resolve(input:String,last:LiveSuggestion?,day:LocalDate,now:Long):Lookup? {
-        val previous=last?.takeIf { it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
+        val previous=last?.takeIf { !it.proactive && it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
         val request=LiveIntent.decide(input,previous,open) ?: return null
         return plan(request,previous,day)
     }
@@ -186,8 +197,9 @@ internal class LiveMemoryAgent(
         val cards=read()
         if(query.follow && anchor?.valid(cards,null,day)!=true)return null
         val seen=anchor?.seen.orEmpty()
-        val candidate=Adaptive.recommend(cards.rows.filterNot {it.id in seen},query.topic,day).firstOrNull() ?: return null
-        return LiveSuggestion(query.topic,now,anchor?.let{it.depth+1} ?: 0,card=candidate,seen=seen+candidate.id)
+        val candidate=CardRanking.rank(cards.rows.filterNot {it.id in seen},query.topic,day,query.proactive)
+            .firstOrNull() ?: return null
+        return LiveSuggestion(query.topic,now,anchor?.let{it.depth+1} ?: 0,card=candidate,seen=seen+candidate.id,proactive=query.proactive)
     }
 
     private suspend fun diary(spec:RecallQuery,last:LiveSuggestion?,day:LocalDate,now:Long,semantic:Boolean):LiveSuggestion? {
@@ -201,15 +213,20 @@ internal class LiveMemoryAgent(
             val result=index.search(spec.topic,spec.from,spec.through,semantic=semantic,limit=3,promptPrefix=true,
                 scope=if(spec.planOnly)PassageScope.PLAN else PassageScope.SUMMARY,
                 exclude=spec.exclude,restrict=spec.restrict,semanticBudget=12)
-            val keywords=NoteSearch.anchors(spec.topic)-setOf("哪些","什麼","幾次","怎麼","如何","哪裡","喜歡")
-            val hit=result.hits.firstOrNull {
-                val aligned=keywords.any { word->word in NoteSearch.normalize(it.passage) }
-                spec.permits(it) && (spec.topic.isBlank() || it.lexical || (it.similarity ?: 0f)>=(if(aligned).48f else .70f))
-            } ?: return null
+            val hit=eligiblePassages(spec,result).firstOrNull() ?: return null
             LiveRecall.turn(spec,listOf(hit)) ?: return null
         }
         // A plan-only follow-up narrows the source, but preserves the earlier topic.
         val topic=anchor?.topic ?: spec.topic
         return LiveSuggestion(topic,now,anchor?.let{it.depth+1} ?: 0,diary=turn.copy(query=spec.copy(topic=topic)))
+    }
+}
+
+/** The evaluation harness ranks the exact candidates eligible for a live preview. */
+internal fun eligiblePassages(spec:RecallQuery,result:Retrieval):List<RecallHit> {
+    val keywords=NoteSearch.anchors(spec.topic)-setOf("哪些","什麼","幾次","怎麼","如何","哪裡","喜歡")
+    return result.hits.filter {
+        val aligned=keywords.any { word->word in NoteSearch.normalize(it.passage) }
+        spec.permits(it) && (spec.topic.isBlank() || it.lexical || (it.similarity ?: 0f)>=(if(aligned).48f else .70f))
     }
 }

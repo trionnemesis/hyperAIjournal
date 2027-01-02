@@ -11,6 +11,7 @@ memory-core/*.gradle text eol=lf
 memory-core/src/test/resources/replay.txt text eol=lf
 memory-core/src/test/resources/intent-scores.txt text eol=lf
 memory-core/src/test/resources/evaluation-170.txt text eol=lf
+memory-core/src/test/resources/intelligence-180.txt text eol=lf
 *.md text eol=lf
 *.kt text eol=lf
 *.jsonl text eol=lf
