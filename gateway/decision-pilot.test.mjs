@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createDecisionTurn, routeFor, scenarios} from './decision-pilot.mjs';
+import {gatewayDecision,createDecisionTurn, routeFor, scenarios} from './decision-pilot.mjs';
 
 const phrase='上週的跑步距離有什麼變化？';
 const turn={mode:'approvedText',session:'test',turn:1,revision:1,text:phrase,foreground:true};
@@ -154,4 +154,23 @@ test('fixed corpus separates abstention from accuracy without retrying',async()=
   assert.equal(out.calls,12);
   assert.equal(out.results.length,0);
   assert.equal(out.counts.low_confidence,12);
+});
+
+test('1.7 freezes one outcome, including timeout with a frozen platform clock and untrusted replies',async()=>{
+  for(const [diagnostic,handler] of [
+    ['timeout',()=>new Promise(()=>{})],
+    ['bad_json',()=>new Response('x'.repeat(131073))],
+    ['http_403',()=>new Response('sensitive',{status:403})],
+    ['bad_distribution',()=>{const data=reply();data.answers[0].probabilities=[];return Response.json(data)}],
+    ['accepted',()=>Response.json(reply('recall'))]
+  ]){
+    let count=0;
+    const d=gatewayDecision(()=>{count++;return handler()},diagnostic==='timeout'?8:1000,()=>0);
+    assert.ok(d.approve(turn));
+    assert.deepEqual(await d.suggest(turn,()=>true),{
+      intent:diagnostic==='timeout'?'none':diagnostic==='accepted'?'recall':'clarify',diagnostic
+    });
+    assert.deepEqual(await d.suggest(turn,()=>true),{intent:'none',diagnostic:'cancelled'});
+    assert.equal(count,1);
+  }
 });

@@ -44,14 +44,42 @@ internal object LiveIntent {
             privatePattern.containsMatchIn(input)
     }
 
-    class Input(val signal:IntentSignal,val normalized:String="",val request:Request?=null)
-    class Choice(val path:RecallPath,val request:Request?)
+    // Additional evidence is deliberately narrower than the ordinary question grammar.
+    private val selfMemory=Regex("^(?:我(?:想不起來?|不記得|記不清|忘了|忘記|想知道|想回想))(?:我|自己|本人)?(?:最愛|最?喜歡|偏好|慣用|愛[吃聽喝看]|(?:最?常|平常)(?:會)?[去吃聽看選點買用喝]|上[次回](?:寫|記)(?:下|過)).{2,48}$")
+    private val general=Regex("別人|大家|他們|她們|其他人|同事|朋友|小孩|別家|[他她牠]的|原理|意思|含義|由來|定義|價格|作法|做法|食譜|為什麼|怎麼")
+    fun personalCue(normalized:String)=selfMemory.matches(normalized) &&
+        !general.containsMatchIn(normalized) && !veto.containsMatchIn(normalized) &&
+        !chatter.containsMatchIn(normalized) && !protectedText(normalized,normalized)
+    private val listenOnly=Regex("^(?:請|麻煩你)?(?:先|只要|只想請你)?(?:聽我說|陪我聊|聽我講)(?:就好|一下|就行)?")
+    private val makeDraft=Regex("(?:幫我|請|把|麻煩你)?.{0,16}(?:整理成|寫成|產生|建立|生成|整理一下|整理)(?:一篇|一份|今天的?|這次的?)?(?:日記草稿|日記|草稿)")
+    private val changeTask=Regex("^(?:請|幫我)?(?:改查|換查|換看|改看|切換到)(記憶卡|長期記憶)?")
+    private val cardOnly=Regex("^(?:幫我|請)?(?:找|查)(?:一下)?(?:我的)?(?:記憶卡|長期記憶)")
+    private val requestReview=Regex("幫我(?:找|查|翻|回顧)|查日記|改查|換查|查一下|記憶卡|翻日記|找日記")
+    class Input(val signal:IntentSignal,val normalized:String="",val request:Request?=null,
+                val suggestion:TaskCue=TaskCue.BLOCKED)
+    class Choice(val path:RecallPath,val request:Request?,val suggestion:TaskCue)
     private val skip=Input(IntentSignal.BLOCKED)
     fun inspect(input:String,previous:LiveSuggestion?):Input {
         if(input.length !in 2..160 || input.any{it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt()})return skip
-        val q=normalize(input)
-        if(veto.containsMatchIn(q) || outsideScope(q) || protectedText(input,q) || chatter.containsMatchIn(q))return skip
-        if(vague.matches(q))return Input(IntentSignal.AMBIGUOUS)
+        val raw=normalize(input)
+        if(veto.containsMatchIn(raw) || outsideScope(raw) || protectedText(input,raw))return skip
+        val listening=listenOnly.containsMatchIn(raw)
+        val drafting=makeDraft.containsMatchIn(raw)
+        val changing=changeTask.find(raw)
+        val onlyCard=cardOnly.find(raw)
+        val cards=onlyCard!=null || !changing?.groupValues?.get(1).isNullOrEmpty()
+        val q=(changing ?: onlyCard)?.let {raw.removeRange(it.range)} ?: raw
+        if(outsideScope(q))return skip
+        if((listening && drafting) || ((listening || drafting) && requestReview.containsMatchIn(raw)) ||
+            (cards && (diary.containsMatchIn(q) || period.containsMatchIn(q))))
+            return Input(IntentSignal.AMBIGUOUS)
+        if(listening || drafting)return Input(IntentSignal.BLOCKED,suggestion=if(listening)TaskCue.LISTEN else TaskCue.DRAFT)
+        if(chatter.containsMatchIn(q))return skip
+        if(vague.matches(q) || q.isBlank())return Input(IntentSignal.AMBIGUOUS)
+        if(cards){
+            if(more.matches(q) || follow.matches(q) || datePrompt.matches(q))return skip
+            return Input(IntentSignal.EXPLICIT,q,Request(q,false))
+        }
         val subject=repeatedSubject.matchEntire(q)?.groupValues?.get(1)
         if(more.matches(q) || (subject!=null && previous!=null && subject in previous.topic))
             return previous?.let{Input(IntentSignal.FOLLOW,q,Request("還有嗎",it.diary!=null,true))} ?: skip
@@ -61,7 +89,7 @@ internal object LiveIntent {
             return Input(IntentSignal.FOLLOW,q,Request(text,true,true))
         }
         val dated=period.containsMatchIn(q)
-        val explicit=ask.containsMatchIn(q)
+        val explicit=changing!=null || ask.containsMatchIn(q)
         val history=diary.containsMatchIn(q)
         val asked=question.containsMatchIn(q)
         val mine=personal.containsMatchIn(q)
@@ -77,12 +105,23 @@ internal object LiveIntent {
         return Input(signal,q,Request(words,true))
     }
 
+    /** Reconstruct only an eligible, independent local request. Do not carry a previous topic. */
+    fun localOption(input:String):LiveSkill? {
+        val candidate=inspect(input,null)
+        val request=candidate.request ?: return null
+        if(candidate.signal!=IntentSignal.INDIRECT || !personalCue(candidate.normalized) || request.follow)return null
+        if(!request.journal)return LiveSkill.CARDS
+        if(request.words.isBlank())return null
+        return if(Regex("下一步|接下來的計畫|待辦|有何計畫|打算做什麼").containsMatchIn(request.words))
+            LiveSkill.PLAN else LiveSkill.SUMMARY
+    }
+
     val threshold=IntentThreshold.BASELINE
-    private val router=AdaptiveRouter(threshold)
     suspend fun route(input:String,previous:LiveSuggestion?,context:RoutingContext,
                       memo:IntentReferences,open:()->SentenceEncoder):Choice {
         val parsed=inspect(input,previous)
-        val path=router.choose(parsed.signal,context){
+        val personal=parsed.signal==IntentSignal.INDIRECT && personalCue(parsed.normalized)
+        val path=MemoryRecovery.route(parsed.signal,context,personal){
             try {
                 currentCoroutineContext().ensureActive()
                 open().use { memo.score(parsed.normalized,it) }
@@ -90,7 +129,9 @@ internal object LiveIntent {
             catch(_:Exception){null}
             catch(_:LinkageError){null}
         }
-        return Choice(path,parsed.request.takeIf { path.maySearch })
+        val suggestion=if(path==RecallPath.CLARIFY || path==RecallPath.REVIEW_DECISION)
+            TaskCue.UNCLEAR else parsed.suggestion
+        return Choice(path,parsed.request.takeIf { path.maySearch },suggestion)
     }
 
     suspend fun decide(input:String,previous:LiveSuggestion?,open:()->SentenceEncoder):Request? =

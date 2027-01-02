@@ -10,6 +10,8 @@ import tw.daybook.memory.Outcome
 import tw.daybook.memory.RoutingContext
 import tw.daybook.memory.RecallPath
 import tw.daybook.memory.DecisionApproval
+import tw.daybook.memory.WorkflowTask
+import tw.daybook.memory.UserLookup
 import tw.daybook.memory.Preview as MemoryPreview
 import tw.daybook.memory.SessionScope
 import androidx.core.view.isGone
@@ -730,6 +732,7 @@ class MainActivity : BookActivity() {
         private val approvals=DecisionApproval(SystemClock::elapsedRealtime)
         private var decisionDialog:android.app.AlertDialog?=null
         private var reviewRequested=false
+        private var requestedPreview:PausePreview?=null
         private fun decisionsReady(call:LiveLink)=call.decisionAvailable && approvals.available && !pending
         private fun routing(call:LiveLink):RoutingContext {
             val power=getSystemService(PowerManager::class.java)
@@ -737,10 +740,11 @@ class MainActivity : BookActivity() {
                 power.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE
             return RoutingContext(semantic=local,allowDecisionReview=decisionsReady(call))
         }
-        private fun pauseLive(edit:Boolean=false){
+        private fun pauseLive(edit:Boolean=false,preview:LiveUtterance?=null){
             if(!foreground() || lookup.isGone || !lookup.isEnabled)return
             resetAgent()
             reviewRequested=edit
+            requestedPreview=preview?.let { PausePreview(it,SystemClock.elapsedRealtime()) }
             lookup.isEnabled=false
             live?.microphone(true)
         }
@@ -784,6 +788,7 @@ class MainActivity : BookActivity() {
         }
         fun resetAgent(){
             reviewRequested=false
+            requestedPreview=null
             approvals.cancel()
             decisionDialog?.dismiss()
             decisionDialog=null
@@ -800,7 +805,7 @@ class MainActivity : BookActivity() {
         }
         private fun foreground()=started && !isFinishing && !isDestroyed && screen==Screen.CALL &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-        fun topic(input:LiveUtterance){
+        fun topic(input:LiveUtterance,manual:UserLookup<LiveSuggestion>?=null){
             if(lookup.isGone){
                 lateCaption?.invoke(input.words)
                 return
@@ -808,7 +813,7 @@ class MainActivity : BookActivity() {
             if(!enabled || !foreground() || !lookup.isEnabled)return
             val call=live ?: return
             val folder=vault.tree ?: return resetAgent()
-            val ticket=session.begin(input)
+            val ticket=manual?.turn ?: session.begin(input)
             if(ticket==null){
                 if(!session.hasTurn)dismissInline()
                 return
@@ -823,17 +828,20 @@ class MainActivity : BookActivity() {
                 if(session.current(ticket))resetAgent()
             }
             ranking=scope.launch {
-                delay(650)
+                if(manual==null)delay(650)
                 if(!current())return@launch
                 var lookedUp=false
                 var path=RecallPath.SKIP
+                var task=WorkflowTask.STOP
                 val execution=try{
                     withTimeoutOrNull(session.limits.workMs){
                         serial.withLock {
                             if(!current())throw CancellationException()
                             agent.dispatch(session,ticket,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),skills,
-                                routing(call),references,{choice->path=choice;paths.visit(choice)}){
+                                routing(call),references,{choice->path=choice;paths.visit(choice)},
+                                {chosen->task=chosen;paths.visit(chosen)},manual){
                                 if(!current())throw CancellationException()
+                                if(manual!=null)paths.assisted()
                                 lookedUp=true
                                 if(!pending)hint.text=""
                                 inline.isGone=false
@@ -855,12 +863,44 @@ class MainActivity : BookActivity() {
                 inline.removeAllViews()
                 val result=execution?.value
                 if(result==null){
+                    if(manual==null && !lookedUp && !pending && execution?.trace?.outcome==Outcome.NO_MATCH &&
+                        !path.maySearch){
+                        val option=LiveIntent.localOption(input.words)
+                        if(option!=null && option in skills){
+                            inline.isGone=false
+                            inline.add(label("要找自己的記錄嗎？只查${option.title}，不會自動分享。",14,teal))
+                            inline.add(secondary("只在手機找這句"){
+                                if(current() && !pending && transcript.latestUser()==input && option in skills){
+                                    val confirmed=session.requestLocal(ticket)
+                                    if(confirmed!=null)topic(input,confirmed)
+                                    else resetAgent()
+                                }
+                            }.apply{
+                                filterTouchesWhenObscured=true
+                                isEnabled=false
+                                postDelayed({if(isAttachedToWindow && current())isEnabled=true},450)
+                            },top=6)
+                            return@launch
+                        }
+                    }
+                    if(execution?.trace?.outcome==Outcome.NO_MATCH &&
+                        (task==WorkflowTask.DRAFT || task==WorkflowTask.LISTEN)){
+                        inline.isGone=false
+                        inline.add(label(if(task==WorkflowTask.DRAFT)
+                            "按「結束並整理日記」就能看草稿。確認後才會儲存。"
+                        else "這一輪只聽你說，沒有查記憶。",14,teal))
+                        return@launch
+                    }
                     if(execution?.trace?.outcome==Outcome.NO_MATCH &&
                         (path==RecallPath.CLARIFY || path==RecallPath.REVIEW_DECISION)){
                         val canReview=path==RecallPath.REVIEW_DECISION && decisionsReady(call)
                         inline.isGone=false
                         inline.add(label(if(canReview)"還不確定要找什麼。可再說具體一點，或核對後另選付費分類。"
                             else "還不確定要找什麼。請再說具體一點，或暫停後手動查詢。",14,muted))
+                        if(canReview)inline.add(secondary("暫停並預覽付費分類"){
+                            if(current() && decisionsReady(call) && transcript.latestUser()==input)
+                                pauseLive(edit=true,preview=input)
+                        }.apply{filterTouchesWhenObscured=true},top=6)
                         inline.add(secondary("暫停並校對問題"){
                             if(current() && !pending)pauseLive(edit=true)
                         },top=6)
@@ -1005,8 +1045,9 @@ class MainActivity : BookActivity() {
                 "paused"->{
                     lookup.visibility=View.GONE
                     toggle.isGone=true
-                    review(reviewRequested)
-                    holder.post{scroll.smoothScrollTo(0,(holder.top-dp(76)).coerceAtLeast(0))}
+                    review(reviewRequested,requestedPreview)
+                    // Keep the existing end button visible. No need to unmute to create a draft.
+                    holder.post{scroll.smoothScrollTo(0,(holder.top-dp(164)).coerceAtLeast(0))}
                 }
                 "resumed"->{lookup.visibility=View.VISIBLE;lookup.isEnabled=true;toggle.isGone=false;hint.text="已恢復送音。";scroll.smoothScrollTo(0,0)}
                 "pending"->if(pending)hint.setText(R.string.live_pending)
@@ -1021,7 +1062,7 @@ class MainActivity : BookActivity() {
                 }
             }
         }
-        private fun review(edit:Boolean){
+        private fun review(edit:Boolean,preview:PausePreview?){
             clear()
             val call=live ?: return
             hint.text="已暫停送音，通話仍計費。請校對問題。"
@@ -1126,22 +1167,25 @@ class MainActivity : BookActivity() {
                 invalidate()
                 val id=revision
                 val folder=vault.tree ?: return
-                fun current()=foreground() && lookup.isGone && live===call && revision==id && vault.tree==folder
+                val anchor=transcript.latestUser()
+                fun current()=foreground() && lookup.isGone && live===call && revision==id && vault.tree==folder &&
+                    (!decide || transcript.latestUser()==anchor)
                 fun execute(){
                     if(!current())return
                     hint.text=if(decide)"正在分類問題…" else "正在本機搜尋…"
                     job=scope.launch {
                         try{
-                            val intent=if(decide)call.decision(q) else "recall"
-                            if(!current())return@launch
-                            hint.text=when(intent){
-                                "listen"->"建議恢復送音，繼續聊。"
-                                "draft"->"可按結束並整理日記，先看草稿。"
-                                "clarify"->"意圖不明或服務未回覆，可補充主題或直接搜尋。"
-                                "recall"->"正在本機搜尋，尚未分享。"
-                                else->"沒有執行操作。"
+                            if(decide){
+                                val response=try{call.decision(q)}
+                                    catch(e:CancellationException){throw e}
+                                    catch(e:Exception){DecisionAnswer.failed(e)}
+                                if(!current())return@launch
+                                paths.record(response.reason)
+                                hint.text=response.explanation()
+                                if(response.intent!="recall")return@launch
                             }
-                            if(intent!="recall")return@launch
+                            if(!current())return@launch
+                            hint.text="正在本機搜尋，尚未分享。"
                             val anchor=prior
                             val (spec,turn)=withContext(Dispatchers.IO){
                                 val data=vault.memory(folder)
@@ -1191,7 +1235,6 @@ class MainActivity : BookActivity() {
                     return
                 }
                 val token=approvals.review(q,id) ?: return toast("請重新核對單行問題。")
-                val anchor=transcript.latestUser()
                 decisionDialog=android.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("付費分類並視需要查本機")
                     .setMessage("只將以下問題經連線服務傳給 OpenAI Decisions。日記另行確認。\n\n$q")
@@ -1210,12 +1253,20 @@ class MainActivity : BookActivity() {
                             }
                         }
                         prompt.show()
-                        prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured=true
+                        prompt.getButton(android.app.AlertDialog.BUTTON_POSITIVE).apply{
+                            filterTouchesWhenObscured=true
+                            isEnabled=false
+                            postDelayed({if(isAttachedToWindow && prompt.isShowing && decisionDialog===prompt)
+                                isEnabled=true},450)
+                        }
                     }
             }
             options.add(button("用這句話找日記 · 只在手機"){ask(false)},top=8)
             options.add(secondary("請 Decisions 判斷意圖 · 付費"){ask(true)},top=6)
             options.add(results)
+            if(preview!=null && preview.matches(transcript.latestUser(),query.text.toString(),
+                    SystemClock.elapsedRealtime()) && foreground() && decisionsReady(call) && live===call &&
+                    lookup.isGone && query.isAttachedToWindow)ask(true)
         }
     }
 

@@ -93,14 +93,62 @@ export function createDecisionTurn(transport,timeout=1500,clock=()=>performance.
         return active===controller && !signal.aborted && clock()<due && latest &&
           latest.every((v,i)=>token.key[i]===v);
       };
-      const timer=setTimeout(()=>controller.abort(),timeout);
+      let timedOut=false;
+      const timer=setTimeout(()=>{timedOut=true;controller.abort()},timeout);
       try{
         const response=await Promise.race([transport(endpoint,bodyFor(key[3]),signal),abort]);
-        if(!current()){report(clock()>=due?'timeout':'cancelled');return 'none'}
+        if(!current()){report(timedOut||clock()>=due?'timeout':'cancelled');return 'none'}
         report(diagnose(response));
         return routeFor(response);
-      }catch{report(clock()>=due?'timeout':'transport');return current()?'clarify':'none'}
+      }catch{
+        const valid=current();
+        report(timedOut||clock()>=due?'timeout':valid?'transport':'cancelled');
+        return valid?'clarify':'none';
+      }
       finally{clearTimeout(timer);if(active===controller)active=undefined}
+    }
+  };
+}
+
+// Both Gateways use the same bounded parser and acknowledgment vocabulary. Each
+// instance belongs to a single approved turn. No raw message crosses this boundary.
+export function gatewayDecision(request,timeout=5000,clock=()=>performance.now()){
+  let reason,failed;
+  const delegate=createDecisionTurn(async(url,body,signal)=>{
+    const response=await request(url,body,signal);
+    if(response.status!==200){
+      failed=[401,403,429].includes(response.status)?'http_'+response.status:'http_failure';
+      await response.body?.cancel();
+      throw Error('provider');
+    }
+    const max=131072;
+    const reader=response.body?.getReader();
+    if(!reader){failed='bad_json';throw Error('empty')}
+    const bytes=new Uint8Array(max);
+    let size=0;
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      if(value.length>max-size){
+        failed='bad_json';await reader.cancel();throw Error('oversized');
+      }
+      bytes.set(value,size);size+=value.length;
+    }
+    try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,size)))}
+    catch{failed='bad_json';throw Error('format')}
+  },timeout,clock,code=>{reason=code});
+  let used=false;
+  return {
+    approve:delegate.approve,
+    cancel:delegate.cancel,
+    async suggest(q,stillCurrent){
+      if(used)return {intent:'none',diagnostic:'cancelled'};
+      used=true;
+      const intent=await delegate.suggest(q);
+      if(!stillCurrent()||!reason||reason==='cancelled')return {intent:'none',diagnostic:'cancelled'};
+      if(reason==='timeout')return {intent:'none',diagnostic:'timeout'};
+      const diagnostic=failed??reason;
+      return {intent:diagnostic==='accepted'?intent:'clarify',diagnostic};
     }
   };
 }

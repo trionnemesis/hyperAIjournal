@@ -1,4 +1,4 @@
-import {createDecisionTurn} from './decision-pilot.mjs';
+import {gatewayDecision} from './decision-pilot.mjs';
 import {sessions,instructions} from './live-policy.mjs';
 
 const encoder=new TextEncoder();
@@ -145,9 +145,16 @@ export async function privateRequest(request,env,kv,upstream=fetch,clock=Date.no
   const s=read(),t=s.decision;
   if(!t||!equal(t.sum,sum)||clock()>=t.until||t.left<=0||body.turn<=t.turn)return send(403);
   const q={session:'private',foreground:true,mode:'approvedText',turn:body.turn,revision:1,text:body.text};
-  const route=createDecisionTurn((url,payload,signal)=>call(url,payload,signal,env,upstream,200),5000);
+  const route=gatewayDecision((url,payload,signal)=>upstream(url,{
+    method:'POST',redirect:'manual',signal,
+    headers:{Authorization:'Bearer '+env.OPENAI_API_KEY,'Content-Type':'application/json'},
+    body:JSON.stringify(payload)
+  }));
   if(!route.approve(q))return send(400);
   t.left--;t.turn=body.turn;write(s);
-  const intent=await route.suggest(q);
-  return send(200,{intent});
+  const result=await route.suggest(q,()=>{
+    const current=read().decision;
+    return current && equal(current.sum,sum) && current.turn===q.turn && clock()<current.until;
+  });
+  return send(200,result);
 }

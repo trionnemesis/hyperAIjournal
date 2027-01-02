@@ -1,4 +1,4 @@
-import {createDecisionTurn} from './decision-pilot.mjs';
+import {gatewayDecision} from './decision-pilot.mjs';
 import http from 'node:http';
 import { randomInt, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -34,21 +34,18 @@ export function makeGateway({apiKey, code, upstream=fetch, now=Date.now}) {
       }catch{return send(400)}
       if(!valid() || !(input?.turn>lastTurn))return send(403);
       const q={session:'paired',foreground:true,mode:'approvedText',turn:input.turn,revision:1,text:input.text};
-      let failure,reason;
-      const route=createDecisionTurn(async(url,body,signal)=>{
-        const r=await upstream(url,{method:'POST',redirect:'error',signal,
-          headers:{'Content-Type':'application/json',Authorization:'Bearer '+apiKey},
-          body:JSON.stringify(body)});
-        if(r.status!==200){failure=[401,403,429].includes(r.status)?'http_'+r.status:'http_failure';await r.body?.cancel();throw Error()}
-        try{return await r.json()}catch{failure='bad_json';throw Error()}
-      },5000,undefined,code=>{reason=code});
+      const route=gatewayDecision((url,body,signal)=>upstream(url,{
+        method:'POST',redirect:'error',signal,
+        headers:{'Content-Type':'application/json',Authorization:'Bearer '+apiKey},
+        body:JSON.stringify(body)
+      }));
       if(Object.keys(input).length!==2 || !route.approve(q))return send(400);
       remaining--;
       lastTurn=q.turn;
       res.once('close',()=>route.cancel());
-      const intent=await route.suggest(q);
-      server.emit('diagnostic',failure??reason??'cancelled');
-      return send(200,{intent});
+      const result=await route.suggest(q,()=>now()<deadline && lastTurn===q.turn);
+      server.emit('diagnostic',result.diagnostic);
+      return send(200,result);
     }
     if (now()>=expiry || consumed || attempts<=0) return send(403);
     if (req.headers['x-daybook-pair']!==code) { attempts--; return send(403); }

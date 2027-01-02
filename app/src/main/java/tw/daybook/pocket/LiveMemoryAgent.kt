@@ -5,6 +5,10 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import tw.daybook.memory.AgentSkill
+import tw.daybook.memory.AdaptiveWorkflow
+import tw.daybook.memory.TaskCue
+import tw.daybook.memory.UserLookup
+import tw.daybook.memory.WorkflowTask
 import tw.daybook.memory.RecallPath
 import tw.daybook.memory.RoutingContext
 import tw.daybook.memory.MemorySession
@@ -80,14 +84,27 @@ internal class LiveMemoryAgent(
     suspend fun dispatch(
         flow:WorkflowEngine<LiveSuggestion>,ticket:Turn<LiveSuggestion>,day:LocalDate,now:Long,
         selected:Set<LiveSkill> = LiveSkill.defaults,routing:RoutingContext=RoutingContext(),
-        memo:IntentReferences=IntentReferences(),onRoute:(RecallPath)->Unit={},onLookup:()->Unit={}
+        memo:IntentReferences=IntentReferences(),onRoute:(RecallPath)->Unit={},
+        onTask:(WorkflowTask)->Unit={},manual:UserLookup<LiveSuggestion>?=null,onLookup:()->Unit={}
     ):SkillResult<LiveSuggestion> {
         return flow.dispatch(registry(day,now,selected,onLookup,routing.semantic),ticket) route@{input,last->
+            if(manual!=null){
+                val skill=LiveIntent.localOption(input.words)
+                if(manual.turn!==ticket || last!=null || skill==null || skill !in selected)return@route null
+                val local=LiveIntent.inspect(input.words,null).request ?: return@route null
+                val selectedPlan=plan(local,null,day,onTask=onTask)
+                val correct=when(selectedPlan){
+                    is CardQuery->skill==LiveSkill.CARDS
+                    is DiaryQuery->skill==if(selectedPlan.spec.planOnly)LiveSkill.PLAN else LiveSkill.SUMMARY
+                    null->false
+                }
+                return@route selectedPlan.takeIf {correct}
+            }
             val previous=last?.takeIf { it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
             val choice=withContext(Dispatchers.IO){LiveIntent.route(input.words,previous,routing,memo,open)}
             if(!flow.current(ticket))return@route null
             onRoute(choice.path)
-            choice.request?.let { plan(it,previous,day) }
+            plan(choice.request,previous,day,choice.suggestion,onTask)
         }
     }
 
@@ -131,12 +148,37 @@ internal class LiveMemoryAgent(
         val request=LiveIntent.decide(input,previous,open) ?: return null
         return plan(request,previous,day)
     }
-    private fun plan(request:LiveIntent.Request,previous:LiveSuggestion?,day:LocalDate):Lookup? {
-        val anchor=previous?.takeIf { request.follow }
-        if(!request.journal)return CardQuery(anchor?.topic ?: request.words,request.follow)
-        val query=RecallAgent.plan(request.words,day,anchor?.diary)
-        if(query.error!=null || request.follow!=query.follow)return null
-        return DiaryQuery(query)
+    private fun plan(request:LiveIntent.Request?,previous:LiveSuggestion?,day:LocalDate,
+                     suggestion:TaskCue=TaskCue.BLOCKED,onTask:(WorkflowTask)->Unit={}):Lookup? {
+        val parent=when{
+            previous?.card!=null->WorkflowTask.FACT
+            previous?.diary?.query?.planOnly==true->WorkflowTask.PLAN
+            previous?.diary!=null->WorkflowTask.SUMMARY
+            else->null
+        }
+        val spec=request?.takeIf { it.journal }?.let {
+            RecallAgent.plan(it.words,day,if(it.follow)previous?.diary else null)
+        }
+        val cue=when{
+            request==null->suggestion
+            spec!=null && (spec.error!=null || request.follow!=spec.follow)->TaskCue.BLOCKED
+            request.follow && request.words=="還有嗎"->TaskCue.MORE
+            spec==null->TaskCue.FACT
+            spec.follow->if(spec.planOnly)TaskCue.PRIOR_PLAN else TaskCue.PRIOR_SUMMARY
+            spec.planOnly->TaskCue.PLAN
+            else->TaskCue.SUMMARY
+        }
+        val next=AdaptiveWorkflow.select(cue,parent)
+        onTask(next.task)
+        if(request==null || request.follow!=next.linked)return null
+        return when(next.task) {
+            WorkflowTask.FACT->if(request.journal)null else
+                CardQuery(if(next.linked)previous?.topic ?: return null else request.words,next.linked)
+            WorkflowTask.SUMMARY,WorkflowTask.PLAN->spec?.takeIf {
+                it.planOnly==(next.task==WorkflowTask.PLAN)
+            }?.let(::DiaryQuery)
+            else->null
+        }
     }
 
     private fun card(query:CardQuery,last:LiveSuggestion?,day:LocalDate,now:Long):LiveSuggestion? {

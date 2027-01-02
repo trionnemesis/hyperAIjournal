@@ -9,6 +9,12 @@ android {
     namespace = 'tw.daybook.pocket'
     compileSdk = 36
     buildFeatures { buildConfig true }
+    // Keep cases and recorded scores out of all installed user builds.
+    sourceSets {
+        lab.kotlin.srcDir 'src/evaluation/kotlin'
+        test.kotlin.srcDir 'src/evaluation/kotlin'
+        test.resources.srcDir '../memory-core/src/test/resources'
+    }
     def origin = providers.environmentVariable('DAYBOOK_GATEWAY').orElse('').get()
     if (origin && !(origin ==~ /https:\/\/daybook-[0-9a-f]{12}\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev/)) {
         throw new GradleException('Invalid DAYBOOK_GATEWAY origin')
@@ -18,8 +24,8 @@ android {
         applicationId = 'tw.daybook.pocket'
         minSdk = 31
         targetSdk = 36
-        versionCode = 18
-        versionName = '1.6.0'
+        versionCode = 19
+        versionName = '1.7.0'
         ndk { abiFilters.add('arm64-v8a') }
     }
     compileOptions {

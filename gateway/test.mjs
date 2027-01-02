@@ -166,7 +166,7 @@ test('interactive hybrid retains pairing for classification only and logs no que
   const {ticket}=await (await send('/session',headers,{sdp})).json();
   assert.equal((await send('/session',headers,{sdp})).status,403);
   const response=await send('/decision',{'x-daybook-ticket':ticket},{turn:1,text});
-  assert.deepEqual(await response.json(),{intent:'recall'});
+  assert.deepEqual(await response.json(),{intent:'recall',diagnostic:'accepted'});
   assert.ok(/^PAIR \d{8}\nREQUEST\nHYBRID\nDECISION_ACCEPTED\n$/.test(log));
 });
 
@@ -185,7 +185,7 @@ test('Live diagnostic refuses untrusted error detail and records only a fixed re
     const response=await fetch(local+'/decision',{method:'POST',
       headers:{'content-type':'application/json','x-daybook-ticket':ticket},
       body:JSON.stringify({turn:1,text:'private'})});
-    assert.deepEqual(await response.json(),{intent:'clarify'});
+    assert.deepEqual(await response.json(),{intent:'clarify',diagnostic:why});
     assert.deepEqual(codes,[why]);
   }
 });

@@ -1,4 +1,4 @@
-# memory-core 1.6.0
+# memory-core 1.7.0
 
 這是獨立的 Kotlin/JVM 模組。每段對話各建立一個 `WorkflowEngine<T>`，它用 1.4 的 `ToolRegistry` 規劃與執行工具，沿用 1.3 的 `MemorySession` 處理追問、單筆授權與回執。`PolicyEngine` 限制可讀取的資料與交付額度，`snapshot()` 提供有限的觀測紀錄。正式程式只依賴 JVM 和 Kotlin 標準庫。
 
@@ -11,7 +11,7 @@
 .\gradlew.bat :memory-core:portableZip
 ```
 
-第二條會用完整專案的建置環境，輸出 `memory-core/build/distributions/memory-core-1.6.0.zip`。封裝清單只含此模組的原始碼、測試、規格、說明、根目錄的 Gradle Wrapper，以及 `prebuilt/` 中的 JAR、原始碼 JAR 和虛構回放報告。報告可重新產生。解壓後進入 `memory-core-1.6.0` 執行下列命令。
+第二條會用完整專案的建置環境，輸出 `memory-core/build/distributions/memory-core-1.7.0.zip`。封裝清單只含此模組的原始碼、測試、規格、說明、根目錄的 Gradle Wrapper，以及 `prebuilt/` 中的 JAR、原始碼 JAR 和虛構回放報告。報告可重新產生。解壓後進入 `memory-core-1.7.0` 執行下列命令。
 
 ```powershell
 .\gradlew.bat check jar sourcesJar
@@ -40,7 +40,7 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 
 ## 移植到下一個專案
 
-可直接引用 `prebuilt/memory-core-1.6.0.jar` 及相容的 Kotlin 標準庫，或引用 Gradle JVM 模組。完整、可執行的設備交接範例在 [Example.kt](src/test/kotlin/example/Example.kt)。舊專案仍可使用原本的 `MemorySession` 和 `ToolRegistry.dispatch`。要啟用政策和流程紀錄時，請把所有自動與手動交付集中到同一個 [WorkflowEngine](src/main/kotlin/tw/daybook/memory/WorkflowEngine.kt)。
+可直接引用 `prebuilt/memory-core-1.7.0.jar` 及相容的 Kotlin 標準庫，或引用 Gradle JVM 模組。完整、可執行的設備交接範例在 [Example.kt](src/test/kotlin/example/Example.kt)。舊專案仍可使用原本的 `MemorySession` 和 `ToolRegistry.dispatch`。要啟用政策和流程紀錄時，請把所有自動與手動交付集中到同一個 [WorkflowEngine](src/main/kotlin/tw/daybook/memory/WorkflowEngine.kt)。
 
 1. 選定不可變的領域型別 `T`，例如 `WorkOrder`。建立工具與註冊表，接入自己的資料讀取器。
 2. 建立 [PolicyEngine](src/main/kotlin/tw/daybook/memory/PolicyEngine.kt)。預設拒絕，只有註冊表與政策同時允許的組合能讀取。指定 `maxReads` 與 `maxDeliveries`。允許手動查詢或暫停後選私人資料時，分別設定 `manual` 和 `privateSelection`。只有 `inlineTools` 中的一般資料工具可直接在安全畫面預覽。分享文字上限可縮短，不能超過 120 個 UTF-16 單位。
@@ -59,7 +59,7 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 
 核心無法隔離具備程序權限的惡意宿主。宿主必須對來源、實際人員操作和傳輸回報負責，已送出的資料無法收回。
 
-## 1.6 的可調整路由
+## 可調整路由
 
 在 `WorkflowEngine.dispatch` 的 `resolve` 回呼內使用 [AdaptiveRouter](src/main/kotlin/tw/daybook/memory/AdaptiveRouting.kt)，讓註冊表及讀取預算仍能提前阻止工作。將已排除敏感資料的判斷轉成 `IntentSignal`，以 `RoutingContext` 提供當下運算條件。核心只回傳 `RecallPath`。必須由宿主檢查 `maySearch`，再把同一輪查詢交給註冊表。工具、權限、預覽與回執仍要由流程核對。
 
@@ -88,6 +88,38 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 
 [ShortcutTally](src/main/kotlin/tw/daybook/memory/ShortcutTally.kt) 提供 2 至 16 個固定本機選項的次數統計。使用 `empty` 或 `restore` 建立，選擇後以 `record` 取得新實例。總和達 12 後，下次先將各計數減半。選項領先目前捷徑兩次才更換。由宿主控制啟用、清除與儲存，僅用於無副作用的導覽，禁止以統計授權付費、錄音、寫入或外送。
 
+## 1.7 的工作選擇
+
+[AdaptiveWorkflow](src/main/kotlin/tw/daybook/memory/AdaptiveWorkflow.kt) 把宿主提供的本輪線索 `TaskCue` 轉成一項工作。以設備交接為例，`FACT` 可代表設備資料，`SUMMARY` 代表工單摘要，`PLAN` 代表工單的後續處理。
+
+| 本輪例子 | 選擇 | 來源限制 |
+|---|---|---|
+| 查這個設備的規格 | `FACT` | 新工作，不引用舊紀錄 |
+| 改看昨天的工單 | `SUMMARY` | 新查詢，捨棄設備資料的預覽 |
+| 那下一步呢 | `PRIOR_PLAN` 轉為 `PLAN` | 只接受仍有效的工單脈絡 |
+| 還有嗎 | `MORE` | 沿用上一項有效工作，沒有前題就停止 |
+| 只聽我說、整理成草稿或任務矛盾 | `LISTEN`、`DRAFT` 或 `CLARIFY` | 顯示提示，不執行讀取或寫入 |
+
+把選擇放進 `dispatch` 的解析回呼，只有核心交回有效前題時才可帶入先前工作。遇到 `linked=true`，具體工具仍須檢查來源、期限、修訂及可見性。只有 `task.reads` 為真才可規劃一個查詢。完整範例見 [Playback.work](src/test/kotlin/tw/daybook/memory/Replay.kt)，包含分開註冊的工具、實際呼叫次數和來源檢查。
+
+`MemoryRecovery.route` 接受宿主事先過濾的線索及單次本機分類器。只有合格的間接問題且 `personalCue=true`，才會額外採用正分至少 0.60、分差至少 0.03 的判斷。門檻來自拾日的語料，其他專案請先用自己的資料驗證。沒有可信線索時傳 `false`，維持原本 0.65 及 0.06 的門檻。
+
+若未匹配且工具呼叫為零，宿主可在核對資料類型及權限後提供本機補查。只有本人針對同一句點選後才呼叫 `flow.requestLocal(turn)`。它回傳一次性的 `UserLookup` 或空值。把新憑據的 `turn` 送回同一個 `flow.dispatch`，重新核對問題、工具與可用來源，不再執行意圖分類。關閉、撤銷、過期、已讀取或換題後不得用舊憑據。補查仍計入讀取額度，分享另需預覽、確認與回執。
+
+## 每次建置如何比較
+
+[ContinuousEvaluation](src/main/kotlin/tw/daybook/memory/ContinuousEvaluation.kt) 比較對齊的正負標記、基準和候選三組布林值。單題原有命中變漏判或新增誤觸發就讓 `safe` 失敗。它只比較是否啟動檢索，不代表找到正確答案。執行 `check` 或 `portableZip` 會重播 [72 筆實機分數](src/test/resources/evaluation-170.txt)，並驗證三個分組、既有 76 組腳本及舊分數的一致性。Android 單元測試另核對原句與意圖線索。兩者均使用固定虛構資料。
+
+```powershell
+.\gradlew.bat check
+if ($LASTEXITCODE) { throw 'Check failed' }
+$r = Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json
+if (!$r.complete -or $r.passed -lt 152) { throw 'Incomplete replay' }
+$r.evaluation | ConvertTo-Json
+```
+
+看 `evaluation` 下的 `calibration`、`regression` 和 `challenge`。1.7 依序補回 3、3、2 題。最後一組仍有 9 個漏判與 1 個誤觸發。輸入變更會中止回放。若加入新策略，請另建新版本題組，保留舊檔和比較結果，新增回放可附加在既有腳本後。完整檢查需同時確認當次建置的結束狀態。
+
 ## 回放評測
 
 對照 [Replay.kt](src/test/kotlin/tw/daybook/memory/Replay.kt) 與 [replay.txt](src/test/resources/replay.txt)。兩個虛構情境共用同一個執行器與同一批規格。要接新情境，加入一個 `Fixture<T>`，提供兩筆不同的固定資料和純文字呈現函式，再把它加入 `Replay.run()`。此處評測流程與授權，不評分真實模型檢索準確率。需要另測新檢索器及實際傳輸。
@@ -96,4 +128,4 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 cancel | 1/1 | ASK=match PREVIEW=open CANCEL=cancelled CONFIRM=blocked PREVIEW=open CONFIRM=issued ACK=received
 ```
 
-每行依序是匿名案例代號、預期的檢索回呼與重驗回呼次數、預期每個事件的結果。這一列表示第一次取消後使用舊預覽確認會遭拒，再次預覽並同意才交付一筆。即使最後回答相同，多呼叫一次也算失敗。每次執行使用虛構時鐘、記憶與回執。檢查 `check` 成功、`complete=true` 及預期案例數，避免誤讀舊報告。1.6.0 保留 1.5 的 50 組腳本，加入 14 組路由情境。64 組腳本各跑日記與設備交接，合計 128 組。報告只寫固定案例代號和執行統計，不回放真實錄音或私人日記。
+每行依序是匿名案例代號、預期的檢索回呼與重驗回呼次數、預期每個事件的結果。這一列表示第一次取消後使用舊預覽確認會遭拒，再次預覽並同意才交付一筆。即使最後回答相同，多呼叫一次也算失敗。每次執行使用虛構時鐘、記憶與回執。檢查 `check` 成功、`complete=true` 及預期案例數，避免誤讀舊報告。1.7.0 保留 1.6 的 64 組腳本，加入 12 組工作切換及人為補查情境。76 組腳本各跑日記與設備交接，合計 152 組。報告只寫固定案例代號和執行統計，不回放真實錄音或私人日記。

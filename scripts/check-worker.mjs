@@ -18,6 +18,7 @@ const mf=new Miniflare(convertV4MiniflareOptions({
       assert.equal(body.model,'gpt-6-luna');
       assert.equal(body.input[0].content[0].text,'昨天做了什麼？');
       decisions++;
+      if(decisions===2)return new Response('untrusted failure',{status:429});
       const probabilities=['listen','recall','draft','clarify','none'].map(value=>({value,probability:value==='recall'?1:0}));
       return Response.json({model:body.model,answers:[{type:'choice',name:'intent',choice:'recall',confidence:1,probabilities}]});
     }
@@ -48,8 +49,10 @@ try{
   const ticket=results.find(r=>r.status===201).ticket;
   const decision={turn:1,text:'昨天做了什麼？'};
   const classification=await post('decision',decision,ticket);
-  assert.equal(classification.intent,'recall');
+  assert.deepEqual(classification,{status:200,intent:'recall',diagnostic:'accepted'});
   assert.equal((await post('decision',decision,ticket)).status,403);
-  assert.equal(decisions,1);
-  console.log('PASS · workerd SQLite, signed grant, 3 requests / 1 mock Live call, Decisions accepted once');
+  assert.deepEqual(await post('decision',{...decision,turn:2},ticket),
+    {status:200,intent:'clarify',diagnostic:'http_429'});
+  assert.equal(decisions,2);
+  console.log('PASS · workerd SQLite, signed grant, 3 requests / 1 mock Live call, Decisions accepted once, replay rejected, 429 isolated');
 }finally{await mf.dispose()}

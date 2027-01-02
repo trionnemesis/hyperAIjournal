@@ -66,3 +66,16 @@ vague_path | 0/0 | ROUTE_VAGUE=skip PATH=review_decision PROBES=0 PREVIEW=blocke
 offline_path | 0/0 | ROUTE_OFFLINE=skip PATH=clarify PROBES=0 PREVIEW=blocked
 broken_path | 0/0 | ROUTE_ERROR=skip PATH=clarify PROBES=1 PREVIEW=blocked
 scope_revoked | 1/0 | ROUTE_STRONG=match PREVIEW=open DISABLE=changed CONFIRM=blocked ROUTE_STRONG=denied PROBES=1
+# 1.7 adaptive work selection, one authorized tool per lookup
+work_switch | 4/1 | WORK_FACT=fact WORK_SUMMARY=summary WORK_PRIOR_PLAN=plan WORK_FACT=fact PREVIEW=open CONFIRM=issued ACK=received
+work_next | 3/0 | WORK_SUMMARY=summary WORK_PRIOR_PLAN=plan WORK_MORE=plan PREVIEW=open CANCEL=cancelled
+work_unlinked | 1/0 | WORK_FACT=fact WORK_PRIOR_PLAN=stop WORK_MORE=stop PREVIEW=blocked
+work_listen | 1/0 | WORK_FACT=fact PREVIEW=open WORK_LISTEN=listen CONFIRM=blocked WORK_MORE=stop
+work_draft | 1/0 | WORK_PLAN=plan WORK_DRAFT=draft PREVIEW=blocked WORK_MORE=stop
+work_clear | 1/0 | WORK_SUMMARY=summary WORK_UNCLEAR=clarify WORK_PRIOR_PLAN=stop
+work_expired | 1/0 | WORK_SUMMARY=summary WAIT=expired WORK_PRIOR_SUMMARY=stop
+work_block | 0/0 | WORK_BLOCKED=stop DISABLE=changed WORK_FACT=denied PREVIEW=blocked
+work_budget | 1/0 | ONE_READ=changed WORK_SUMMARY=summary WORK_PRIOR_PLAN=denied
+work_manual | 1/1 | WORK_UNCLEAR=clarify LOCAL_SEARCH=fact LOCAL_SEARCH=blocked PREVIEW=open CONFIRM=issued ACK=received
+work_revoke | 0/0 | WORK_UNCLEAR=clarify DISABLE=changed LOCAL_SEARCH=blocked
+work_edit | 2/1 | WORK_SUMMARY=summary WORK_PRIOR_PLAN=plan PREVIEW=open EDIT=changed CONFIRM=blocked

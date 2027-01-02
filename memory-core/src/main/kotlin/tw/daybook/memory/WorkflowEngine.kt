@@ -3,6 +3,9 @@ package tw.daybook.memory
 import java.time.LocalDate
 import java.util.concurrent.CancellationException
 
+/** One local clarification requested by the user, never a grant to transmit. */
+class UserLookup<T:Any> internal constructor(val turn: Turn<T>)
+
 /** Correlation for the trusted transport. Never put this handle in a trace. */
 class Handoff internal constructor(val id: Long, val mode: Mode)
 
@@ -29,6 +32,9 @@ class WorkflowEngine<T : Any>(
     private var pending: Handoff? = null
     private var issuedAt = 0L
     private var epoch = 0L
+    private var missed: Turn<T>? = null
+    private var manualTurn: Turn<T>? = null
+    private var missedAt = 0L
     var phase = WorkflowPhase.IDLE
         private set
     val waiting get() = session.waiting
@@ -48,6 +54,8 @@ class WorkflowEngine<T : Any>(
 
     private fun transition(next: WorkflowPhase) {
         epoch++
+        missed = null
+        manualTurn = null
         phase = next
         open = null
         tool = null
@@ -113,8 +121,28 @@ class WorkflowEngine<T : Any>(
         if (run == epoch) {
             tool = answer.trace.tool
             phase = if (answer.value == null) WorkflowPhase.IDLE else WorkflowPhase.OFFERED
+            if (answer.trace.outcome == Outcome.NO_MATCH && answer.trace.calls == 0 && ticket !== manualTurn) {
+                missed = ticket
+                missedAt = clock()
+            }
         }
         return answer
+    }
+
+    /**
+     * Call only from a deliberate tap after a no-tool result. The replacement ticket
+     * loses its parent and any preview. Dispatch still enforces the original policy,
+     * read budget and registry. This method never performs a lookup itself.
+     */
+    fun requestLocal(ticket: Turn<T>): UserLookup<T>? {
+        if (missed !== ticket || closed || phase != WorkflowPhase.IDLE || open != null) return null
+        missed = null
+        val now = clock()
+        if (waiting || !current(ticket) || missedAt < 0 || now < missedAt || now - missedAt >= limits.ttlMs) return null
+        session.clear()
+        val next = begin(ticket.input) ?: return null
+        manualTurn = next
+        return UserLookup(next)
     }
 
     fun preview(ticket: Turn<T>, inline: Boolean = false): Preview? {

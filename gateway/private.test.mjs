@@ -128,3 +128,50 @@ test('reject arbitrary endpoints, web origins, video, extra inputs and large pay
   assert.equal((await f.request('session',{sdp:video},await f.issue(hash(video)))).status,400);
   assert.equal(f.calls.length,0);
 });
+
+test('1.7 distinguishes a real clarify from failures and a confident recall without echoing content',async()=>{
+  const f=fixture();
+  await f.pair();
+  const {ticket}=await f.request('session',{sdp},await f.issue());
+  const text='fictional sensitive marker';
+  const accepted=(choice,confidence=1,prob=1)=>Response.json({
+    model:'gpt-6-luna',answers:[{type:'choice',name:'intent',choice,confidence,
+      probabilities:['listen','recall','draft','clarify','none'].map(value=>({value,probability:value===choice?prob:(1-prob)/4}))}],
+    debug:text
+  });
+  let turn=0;
+  for(const [diagnostic,intent,reply] of [
+    ['accepted','clarify',()=>accepted('clarify')],
+    ['accepted','recall',()=>accepted('recall')],
+    ['low_confidence','clarify',()=>accepted('recall',.63)],
+    ['low_probability','clarify',()=>accepted('recall',.99,.62)],
+    ['refusal','clarify',()=>Response.json({answers:[{type:'refusal',message:text}]})],
+    ['bad_model','clarify',()=>Response.json({model:text})],
+    ['bad_schema','clarify',()=>Response.json({model:'gpt-6-luna',answers:[]})],
+    ['bad_json','clarify',()=>new Response(text)],
+    ['http_429','clarify',()=>new Response(text,{status:429})],
+    ['http_401','clarify',()=>new Response(text,{status:401})],
+    ['http_failure','clarify',()=>new Response(text,{status:502})],
+    ['transport','clarify',()=>{throw new Error(text)}]
+  ]){
+    let requests=0;
+    const answer=await f.request('decision',{turn:++turn,text},ticket,{},async ()=>{
+      requests++;
+      return reply();
+    });
+    assert.deepEqual(answer,{status:200,intent,diagnostic});
+    assert.equal(requests,1);
+    assert.ok(!JSON.stringify([...f.db]).includes(text));
+  }
+  assert.equal((await f.request('decision',{turn:13,text},ticket)).status,403);
+});
+
+test('1.7 rejects late provider results after a new session replaces its ticket',async()=>{
+  const f=fixture();await f.pair();
+  const {ticket}=await f.request('session',{sdp},await f.issue());
+  const result=await f.request('decision',{turn:1,text:'test'},ticket,{},async()=>{
+    assert.equal((await f.request('session',{sdp},await f.issue())).status,201);
+    return Response.json({model:'invalid'});
+  });
+  assert.deepEqual(result,{status:200,intent:'none',diagnostic:'cancelled'});
+});

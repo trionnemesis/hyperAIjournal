@@ -45,11 +45,15 @@ internal object Gateway {
             require(answer.startsWith("v=0") && answer.length<=65536)
         }
     }
-    fun decide(ticket:String,turn:Int,text:String,remote:Boolean):String {
+    fun decide(ticket:String,turn:Int,text:String,remote:Boolean):DecisionAnswer {
         require(ticket.matches(Regex("[a-f0-9]{48}")) && text.length in 1..240)
         val answer=post("decision",if(remote)"Authorization" else "X-Daybook-Ticket",
             if(remote)"Bearer $ticket" else ticket,JSONObject().put("turn",turn).put("text",text),remote)
-        return answer.getString("intent").takeIf{it in setOf("draft","listen","clarify","recall","none")} ?: "clarify"
+        val fields=answer.keys().asSequence().toSet()
+        if(fields!=setOf("intent") && fields!=setOf("intent","diagnostic"))
+            return DecisionAnswer.parse(null,"invalid")
+        val reason=if(answer.has("diagnostic"))answer.opt("diagnostic") as? String ?: "invalid" else null
+        return DecisionAnswer.parse(answer.opt("intent") as? String,reason)
     }
     private fun post(path:String,header:String?,code:String?,data:JSONObject,remote:Boolean=false):JSONObject {
         val root=if(remote){require(DeviceIdentity.available);DeviceIdentity.origin+"/"}else BASE
@@ -117,7 +121,7 @@ internal class LiveLink(
         }.isSuccess
     }
     val decisionAvailable get()=active && !done && !finishing && ticket.isNotEmpty() && turn<12
-    suspend fun decision(text:String):String {
+    suspend fun decision(text:String):DecisionAnswer {
         check(decisionAvailable && !LiveIntent.protectedText(text))
         val key=ticket
         val n=++turn

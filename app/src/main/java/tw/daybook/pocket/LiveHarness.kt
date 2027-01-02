@@ -2,6 +2,7 @@ package tw.daybook.pocket
 
 import tw.daybook.memory.PolicyEngine
 import tw.daybook.memory.RecallPath
+import tw.daybook.memory.WorkflowTask
 import tw.daybook.memory.StopReason
 import tw.daybook.memory.WorkflowReport
 
@@ -62,11 +63,24 @@ internal object LiveHarness {
 /** Local to a single call. No words, scores or externally supplied identifiers. */
 internal class CallPaths {
     private val counts=IntArray(RecallPath.entries.size)
+    private val tasks=IntArray(WorkflowTask.entries.size)
+    private var manualReads=0
+    fun assisted(){manualReads++}
+    private val diagnostics=IntArray(DecisionReason.entries.size)
+    fun visit(task:WorkflowTask){tasks[task.ordinal]++}
+    fun record(result:DecisionReason){diagnostics[result.ordinal]++}
+    private operator fun get(task:WorkflowTask)=tasks[task.ordinal]
     fun visit(path:RecallPath){counts[path.ordinal]++}
     private operator fun get(path:RecallPath)=counts[path.ordinal]
     fun summary(attempts:Int):String = buildString {
         append("意圖分流　規則 ${get(RecallPath.RULE)}、追問 ${get(RecallPath.FOLLOW)}、語意 ${get(RecallPath.SEMANTIC)}。\n")
         append("略過 ${get(RecallPath.SKIP)}、請補充 ${get(RecallPath.CLARIFY)}、建議核對 ${get(RecallPath.REVIEW_DECISION)}。\n")
+        appendLine("選擇工作　一般卡 ${get(WorkflowTask.FACT)}、摘要 ${get(WorkflowTask.SUMMARY)}、下一步 ${get(WorkflowTask.PLAN)}。")
+        appendLine("傾聽 ${get(WorkflowTask.LISTEN)}、提醒草稿 ${get(WorkflowTask.DRAFT)}、釐清 ${get(WorkflowTask.CLARIFY)}、停止 ${get(WorkflowTask.STOP)}。")
+        appendLine("主動補查 $manualReads 次。")
         append("付費分類請求 $attempts 次。")
+        val reasons=DecisionReason.entries.filter{diagnostics[it.ordinal]>0}
+        if(reasons.isNotEmpty())append("\n分類結果　"+reasons.joinToString("、"){"${it.title} ${diagnostics[it.ordinal]}"})
+        if(attempts>diagnostics.sum())append("\n未取得有效回覆 ${attempts-diagnostics.sum()} 次。")
     }
 }

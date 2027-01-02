@@ -39,10 +39,14 @@ internal object RoutingProbe {
             }
             val halfway=elapsedRealtime()
             for((i,row) in observations.withIndex()){
-                val candidate=LiveIntent.route(corpus[i].third,null,RoutingContext(),memo){live}
+                // Preserve the 1.6 comparator. WorkflowProbe exercises the 1.7 production route.
+                val input=LiveIntent.inspect(corpus[i].third,null)
+                val candidate=AdaptiveRouter().choose(input.signal,RoutingContext()){
+                    memo.score(input.normalized,live)
+                }
                 val expected=LiveIntent.threshold.accepts(row.score) && !row.outsideScope
-                check(candidate.path.maySearch==expected && (candidate.request!=null)==expected)
-                if(row.outsideScope)check(candidate.path==RecallPath.SKIP)
+                check(candidate.maySearch==expected)
+                if(row.outsideScope)check(candidate==RecallPath.SKIP)
             }
             val end=elapsedRealtime()
             val training=observations.take(24)

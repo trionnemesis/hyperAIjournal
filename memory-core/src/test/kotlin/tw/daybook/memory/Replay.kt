@@ -18,7 +18,8 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
     private var now=0L
     private var scope=SessionScope("A",Mode.LIVE)
     private fun policy(reads:Int=48,shares:Int=12,direct:Boolean=true,manual:Boolean=true) =
-        PolicyEngine(mapOf(fixture.name+".recall" to setOf(fixture.name+".read")),reads,shares,
+        PolicyEngine(mapOf(fixture.name+".recall" to setOf(fixture.name+".read"))+
+            WorkflowTask.entries.filter{it.reads}.associate { key(it) to setOf(key(it)+".read") },reads,shares,
             manual=manual,privateSelection=manual,
             inlineTools=if(direct)setOf(fixture.name+".read") else emptySet())
     private val agent=WorkflowEngine<T>({now},{day},{scope},policy(),historyLimit=8)
@@ -137,7 +138,52 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
         }
     }
 
+    // Resolve a turn against actual, distinct registrations in both fixture domains.
+    // The scope, preview, verification, issuer and receipt code are shared with 1.6.
+    private var lastWork:WorkflowTask?=null
+    private val jobs=WorkflowTask.entries.filter{it.reads}
+    private fun key(task:WorkflowTask)=fixture.name+"."+task.name.lowercase()
+    private suspend fun work(action:String):String {
+        val cue=if(action=="LOCAL_SEARCH")TaskCue.FACT else TaskCue.valueOf(action.removePrefix("WORK_"))
+        val current=if(action=="LOCAL_SEARCH"){
+            agent.requestLocal(checkNotNull(turn))?.turn ?: return "blocked"
+        }else agent.begin(Utterance(++count,fixture.question)) ?: return "blocked"
+        turn=current
+        val tools=jobs.associateWith { job->
+            ReadTool<TaskChoice,T>(key(job)+".read",{it.task==job}){q,previous->
+                reads++
+                if(q.linked && previous==null)error("no source")
+                item=if(q.linked)checkNotNull(previous) else if(job==WorkflowTask.FACT)
+                    fixture.source.first() else fixture.source.last()
+                Proposal(item,evidence(),q.linked)
+            }
+        }
+        val skills=jobs.map { job->
+            AgentSkill<TaskChoice,T>(key(job)){ if(it.task==job)tools.getValue(job).request(it) else null }
+        }
+        val registry=ToolRegistry(tools.values.toList(),skills,jobs.associate {key(it) to setOf(tools.getValue(it).id)})
+        val before=reads
+        var choice:TaskChoice?=null
+        val answer=agent.dispatch(registry,current){_,parent->
+            AdaptiveWorkflow.select(cue,lastWork.takeIf {parent!=null}).also{choice=it}.takeIf {it.task.reads}
+        }
+        val trace=answer.trace
+        dispatches++
+        registeredCalls+=trace.calls
+        check(trace.calls==reads-before && trace.calls in 0..1)
+        lastWork=null
+        if(trace.outcome==Outcome.DENIED){denied++;return "denied"}
+        val picked=checkNotNull(choice)
+        if(picked.task.reads){
+            check(answer.value===item && trace.outcome==Outcome.READY)
+            check(trace.calls==1 && trace.skill==key(picked.task) && trace.tool==key(picked.task)+".read")
+            lastWork=picked.task
+        }else check(trace.outcome==Outcome.NO_MATCH && trace.calls==0)
+        return picked.task.name.lowercase()
+    }
+
     private suspend fun act(action:String):String {
+        if(action.startsWith("WORK_") || action=="LOCAL_SEARCH")return work(action)
         if(action in setOf("ROUTE_CLEAR","ROUTE_NEXT","ROUTE_BLOCK","ROUTE_VAGUE","ROUTE_OFFLINE",
             "ROUTE_POWER","ROUTE_STRONG","ROUTE_WEAK","ROUTE_CLOSE","ROUTE_ERROR"))return lookup(action)
         when(action){
@@ -230,21 +276,23 @@ object Replay {
     fun run():List<String> {
         val rows=checkNotNull(javaClass.getResourceAsStream("/replay.txt")).bufferedReader().use { it.readLines() }
             .map{it.trim()}.filter{it.isNotEmpty() && !it.startsWith('#')}
+        checkFrozen(rows.take(76),"c9f16b23e2fd6ecfc727960719cefa7871a65ea79c3cbd214c8d70daaac0fd6e")
         val ids=mutableSetOf<String>()
         return rows.flatMap { line->
             val (id,budget,script)=line.split(" | ").also {require(it.size==3)}
             require(id.matches(Regex("[a-z_]+")) && ids.add(id))
             val steps=script.split(' ')
             listOf(Playback(journal).run(id,budget,steps),Playback(handover).run(id,budget,steps))
-        }.also {check(ids.size>=64)}
+        }.also {check(ids.size>=76)}
     }
     @JvmStatic fun main(args:Array<String>){
         val file=File(args.single(),"reports/replay/summary.json")
         file.parentFile.mkdirs()
         file.writeText("""{"passed":0,"complete":false}""")
         val routing=RoutingReplay.run()
+        val continuous=ContinuousReplay.run()
         val runs=run()
-        file.writeText(runs.joinToString(",\n","""{"passed":${runs.size},"complete":true,"routing":$routing,"runs":[
+        file.writeText(runs.joinToString(",\n","""{"passed":${runs.size},"complete":true,"routing":$routing,"evaluation":$continuous,"runs":[
 ""","\n]}\n"))
         println("PASS ${runs.size} replays across journal and handover")
     }
@@ -258,7 +306,7 @@ class ReplayTest {
     }
     @Test fun repeatableAndNoPayloadInReport(){
         val first=Replay.run()
-        check(first==Replay.run() && first.size>=128)
+        check(first==Replay.run() && first.size>=152)
         check(first.none{it.contains("烏龍茶") || it.contains("風扇") || it.contains("還有嗎")})
     }
 }
