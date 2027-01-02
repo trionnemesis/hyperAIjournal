@@ -1,6 +1,6 @@
-# memory-core 1.4.0
+# memory-core 1.5.0
 
-這是可獨立建置的 Kotlin/JVM 模組。它把「這一輪該接續什麼、還能否預覽、本人同意的是哪個版本、回執屬於哪次交付」放在同一個 `MemorySession<T>`。每個對話各用一個實例。資料查詢、畫面、模型與實際傳送由宿主提供。正式程式僅依賴 JVM 和 Kotlin 標準庫。
+這是獨立的 Kotlin/JVM 模組。每段對話各建立一個 `WorkflowEngine<T>`，它用 1.4 的 `ToolRegistry` 規劃與執行工具，沿用 1.3 的 `MemorySession` 處理追問、單筆授權與回執。`PolicyEngine` 限制可讀取的資料與交付額度，`snapshot()` 提供有限的觀測紀錄。正式程式只依賴 JVM 和 Kotlin 標準庫。
 
 ## 先驗證能帶走
 
@@ -11,7 +11,7 @@
 .\gradlew.bat :memory-core:portableZip
 ```
 
-第二條會用完整專案的建置環境，輸出 `memory-core/build/distributions/memory-core-1.4.0.zip`。封裝清單只含此模組的原始碼、測試、規格、說明、根目錄的 Gradle Wrapper，以及 `prebuilt/` 中的 JAR、原始碼 JAR 和虛構回放報告。報告可重新產生。解壓後進入 `memory-core-1.4.0` 執行下列命令。
+第二條會用完整專案的建置環境，輸出 `memory-core/build/distributions/memory-core-1.5.0.zip`。封裝清單只含此模組的原始碼、測試、規格、說明、根目錄的 Gradle Wrapper，以及 `prebuilt/` 中的 JAR、原始碼 JAR 和虛構回放報告。報告可重新產生。解壓後進入 `memory-core-1.5.0` 執行下列命令。
 
 ```powershell
 .\gradlew.bat check jar sourcesJar
@@ -26,6 +26,8 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 
 再次執行 `.\gradlew.bat -q runExample --args=alternate`。同一個問題與 Skill 會從另一個資料提供者讀取工單，預覽由「更換風扇濾網」換成「檢查水泵指示燈」。兩個提供者都能用 `yes`、`edit`、`no` 核對授權行為。
 
+用 `.\gradlew.bat -q runExample --args=disabled` 驗證未授權的宿主。應顯示 `DENIED`、`calls=0` 與 `issued=0`。這次不會提示輸入，使用者回答也無法開啟沒有授權的工具。
+
 ## 新增 Skill 和工具
 
 以 [Example.kt](src/test/kotlin/example/Example.kt) 的 `handover` 為起點。宿主提供不可變的查詢 `Q` 與結果 `T`。
@@ -38,16 +40,24 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 
 ## 移植到下一個專案
 
-1. 選擇能承接追問的型別 `T`。日記可以用一個已採用的查詢結果，設備交接可以用一張工單。保留 `MemorySession.kt` 和 `ToolRegistry.kt`，宿主可引入 JVM 模組或加入 `prebuilt/memory-core-1.4.0.jar` 與相容的 Kotlin 標準庫。
-2. 注入單調毫秒時鐘、使用者當地日期和 `activeScope`。用 `SessionScope` 指定資料範圍及 `LIVE` 或 `PAUSED`。未在前景或權限失效時回傳 `null`。同一執行個體的操作與回傳結果應在同一序列執行。耗時工作可切至其他執行緒，完成後切回。
-3. 用 `begin(Utterance(...))` 接收本人輸入，將同一段的起始時間與最後片段時間分別放在 `start`、`through`。相同字幕、較早片段和助理發言不觸發重查。若同一句收到較早的字首，保留相同的 `through`，將它視為修訂。無效輸入清除原有預覽。收到新回合立即撤下舊畫面。
-4. 對每個有效回合呼叫一次 `registry.dispatch(session, turn) { input, previous -> … }`，用回呼產生查詢或 `null`。內部沿用 1.3 的 `retrieve`，同一輪不能再執行第二次。工具核對上一筆的可見性並回傳 `Proposal(context, evidence, follow)` 或 `null`。只有確實沿用上題才把 `follow` 設為 true。核心只記住通過檢查的建議。每輪預設有效 90 秒，連續追問上限 4 次。
-5. `Evidence.revision` 必須是不可變且含來源身分與版本的值，例如「工單編號與修訂號」。`text` 為本人看到的單筆文字，最多 120 個 UTF-16 單位。`until` 為開始失效的當地日期。`GENERAL` 可推薦，`MANUAL` 僅在暫停且本人主動挑選時用 `manual(item, selected=true)`，`LOCAL` 一律拒絕。檢索結果、語音文字或模型輸出不得代替點按。
-6. `preview` 只顯示 `Preview.text`。取消時呼叫 `cancel`。本人明確確認後才呼叫 `authorize`，在回呼裡重讀最新可見版本，若刪除、權限消失或不可核對，回傳 `null`。確認先消耗再重讀，無法重用。預設檢索和重驗各有 4.5 秒的結果有效期，宿主還須實作工作取消與逾時。
-7. 同一個對話的傳輸介面只接受成功產生的 `Delivery`，立即交付一次。保留 `id` 在本機配對回執。等候期間不能再分享，確認或逾時用 `receipt(id, received)`，不可自動重送。傳輸失敗也要結清為未確認。宿主應拒絕重複交付，不得保存或跨對話使用 `Delivery`。收到回執只能證實對應服務已回報接收。
-8. 暫停、恢復、切換資料範圍、退到背景時撤下預覽、取消工作並呼叫 `clear()`。這一步也涵蓋範圍暫時改變又變回原值的情況。對話結束呼叫 `close()`，未結案的交付會列入未確認。只顯示 `stats` 的計數。不要記錄查詢、資料範圍、來源、預覽或私密回覆。
+可直接引用 `prebuilt/memory-core-1.5.0.jar` 及相容的 Kotlin 標準庫，或引用 Gradle JVM 模組。完整、可執行的設備交接範例在 [Example.kt](src/test/kotlin/example/Example.kt)。舊專案仍可使用原本的 `MemorySession` 和 `ToolRegistry.dispatch`。要啟用政策和流程紀錄時，請把所有自動與手動交付集中到同一個 [WorkflowEngine](src/main/kotlin/tw/daybook/memory/WorkflowEngine.kt)。
 
-核心沒有系統權限，必須信任宿主正確執行讀取、本人同意及實際傳輸。惡意宿主可以繞過呼叫，這套流程無法提供程序隔離，亦無法收回已經送出的內容。
+1. 選定不可變的領域型別 `T`，例如 `WorkOrder`。建立工具與註冊表，接入自己的資料讀取器。
+2. 建立 [PolicyEngine](src/main/kotlin/tw/daybook/memory/PolicyEngine.kt)。預設拒絕，只有註冊表與政策同時允許的組合能讀取。指定 `maxReads` 與 `maxDeliveries`。允許手動查詢或暫停後選私人資料時，分別設定 `manual` 和 `privateSelection`。只有 `inlineTools` 中的一般資料工具可直接在安全畫面預覽。分享文字上限可縮短，不能超過 120 個 UTF-16 單位。
+3. 注入單調毫秒時鐘、當地日期與 `activeScope`。資料夾、帳號和 `LIVE` 或 `PAUSED` 模式屬於這個範圍。未在前景或權限失效時回傳 `null`。同一個流程的操作和回呼結果在同一序列執行，宿主負責控制背景 I/O、取消與逾時。
+4. 用 `flow.begin(Utterance(...))` 接收新提問，同一段字幕以 `start` 和 `through` 標示起始及最後片段。舊字幕、重複事件或助理發言不觸發新查詢。每輪呼叫一次 `flow.dispatch(registry, turn) { input, previous -> … }`。只有實際接續前一筆時，工具才在 `Proposal` 設定 `follow=true`。預設 90 秒內最多追問四次。
+5. 以 `flow.preview(turn)` 或政策允許的 `flow.preview(turn, inline=true)` 顯示完整單筆文字。暫停後本人手選才可用 `flow.manual(evidence, selected=true)`。一般、私人、敏感分別對應 `GENERAL`、`MANUAL`、`LOCAL`。敏感、過期與不合規文字均拒絕。只把當下有效的 `Preview` 留給畫面。取消呼叫 `flow.cancel(preview)`。
+6. 本人明確同意才可呼叫 `flow.confirm(preview, recheck, transmit)`。先消耗這份預覽，再從原資料來源重讀。用不可變的 `Evidence.revision` 表示來源身分及修訂號，`until` 是開始失效的當地日期。無法核對就回傳 `null`。核心同時核對版本、全文、期限、可見性、資料範圍和工作階段。預設讀取與重驗的結果有效期各 4.5 秒。
+7. `transmit` 是同步、單次、不可重試的交付回呼，應確認仍在前景與同一連線，再交給傳輸端。回傳 `true` 只代表已交給傳輸端。回傳 `false` 或丟出例外會結清為未確認。`confirm` 回傳的 `Handoff` 僅用於配對，收到有效回執才計為收到。等待中不能再交付，宿主應啟動 `receiptMs` 計時器，預設十秒。成功與逾時分別呼叫 `flow.receipt(id,true)` 和 `flow.receipt(id,false)`。回傳值代表有沒有結清相符的交付，實際狀態看 `flow.stats`。逾時才回來的成功事件列為未確認。不得保存或重送 `Delivery`。
+8. 切換資料範圍、送音狀態、退到背景時撤下預覽、取消工作並呼叫 `flow.clear()`。取代政策用 `flow.replacePolicy(next)`，先前預覽會作廢。兩者都保留已消耗的額度和等待中的回執。關閉時呼叫 `flow.close()`，未結案的交付會列為未確認。新對話使用新流程。
+
+### 觀測與停止原因
+
+`flow.phase` 表示目前的查詢或確認進度，`flow.waiting` 獨立表示上筆交付是否仍等待回執。可以先接受新問題，上一筆未結清時不能再次交付。查詢失敗、取消、預算或政策拒絕、版本失效都會停止當前步驟。新回合重新判定，沒有自動重試。
+
+[AgentObservability](src/main/kotlin/tw/daybook/memory/AgentObservability.kt) 提供 `flow.snapshot()`。事件只含固定階段、停止原因和耗時。預設保留最近 48 件，`historyLimit` 介於 0 與 128，設為 0 仍會計數並限制額度。讀取在工具開始執行時就計入，交付在發行單次憑據時就計入。未確認的傳輸仍消耗一次額度。總查詢時間包括意圖辨識與無結果的查詢，核對時間包含重新讀取。不含等待人員決定、語音處理、雲端往返或 API 價格。請勿自行把問題、工具參數、來源、預覽或例外內容加進紀錄。
+
+核心無法隔離具備程序權限的惡意宿主。宿主必須對來源、實際人員操作和傳輸回報負責，已送出的資料無法收回。
 
 ## 回放評測
 
@@ -57,4 +67,4 @@ Get-Content build/reports/replay/summary.json -Raw | ConvertFrom-Json | Select-O
 cancel | 1/1 | ASK=match PREVIEW=open CANCEL=cancelled CONFIRM=blocked PREVIEW=open CONFIRM=issued ACK=received
 ```
 
-每行依序是匿名案例代號、預期的檢索回呼與重驗回呼次數、預期每個事件的結果。這一列表示第一次取消後使用舊預覽確認會遭拒，再次預覽並同意才交付一筆。即使最後回答相同，多呼叫一次也算失敗。每次執行使用虛構時鐘、記憶與回執。檢查 `check` 成功、`complete=true` 及預期案例數，避免誤讀舊報告。1.4.0 保留原先 24 組腳本，增加 12 組註冊、權限及失敗情境。36 組腳本各跑日記與設備交接，合計 72 組。報告只寫代號、回呼與回執數量，不回放真實錄音或私人日記。
+每行依序是匿名案例代號、預期的檢索回呼與重驗回呼次數、預期每個事件的結果。這一列表示第一次取消後使用舊預覽確認會遭拒，再次預覽並同意才交付一筆。即使最後回答相同，多呼叫一次也算失敗。每次執行使用虛構時鐘、記憶與回執。檢查 `check` 成功、`complete=true` 及預期案例數，避免誤讀舊報告。1.5.0 保留 1.4 的 36 組腳本，增加 14 組政策、觀測與失敗情境。50 組腳本各跑日記與設備交接，合計 100 組。報告只寫固定案例代號和執行統計，不回放真實錄音或私人日記。

@@ -9,7 +9,7 @@ apply plugin: 'java-library'
 apply plugin: 'org.jetbrains.kotlin.jvm'
 
 group = 'tw.daybook'
-version = '1.4.0'
+version = '1.5.0'
 
 // Optional ASCII-only output path for Gradle test workers on Windows.
 if (System.getenv('MEMORY_CORE_BUILD_DIR')) {
@@ -57,6 +57,10 @@ tasks.register('portableZip', Zip) {
     def sources = ['README.md', 'settings.gradle', 'build.gradle',
                    'src/main/kotlin/tw/daybook/memory/MemorySession.kt',
                    'src/main/kotlin/tw/daybook/memory/ToolRegistry.kt',
+                   'src/main/kotlin/tw/daybook/memory/WorkflowEngine.kt',
+                   'src/main/kotlin/tw/daybook/memory/PolicyEngine.kt',
+                   'src/main/kotlin/tw/daybook/memory/AgentObservability.kt',
+                   'src/test/kotlin/tw/daybook/memory/WorkflowEngineTest.kt',
                    'src/test/kotlin/tw/daybook/memory/ToolRegistryTest.kt',
                    'src/test/kotlin/tw/daybook/memory/MemorySessionTest.kt',
                    'src/test/kotlin/tw/daybook/memory/Replay.kt',

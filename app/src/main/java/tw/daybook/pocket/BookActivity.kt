@@ -86,7 +86,7 @@ abstract class BookActivity : ComponentActivity() {
     protected fun body() = Column().also {
         it.setPadding(dp(21),0,dp(21),dp(24)); page.add(it)
     }
-    protected fun banner(title:String,subtitle:String) {
+    protected fun banner(title:String,subtitle:String,compact:Boolean=false) {
         val hero=FrameLayout(this)
         hero.addView(Landscape(this))
         val stack=Column().apply{
@@ -95,7 +95,7 @@ abstract class BookActivity : ComponentActivity() {
             add(label(title,25,dark,true),top=6)
         }
         hero.addView(stack)
-        page.add(hero,if(resources.configuration.screenHeightDp<900)168 else 186)
+        page.add(hero,if(compact)110 else if(resources.configuration.screenHeightDp<900)168 else 186)
     }
     protected fun confirm(title:String, message:String, ok:String, action:()->Unit) {
         AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("取消",null)

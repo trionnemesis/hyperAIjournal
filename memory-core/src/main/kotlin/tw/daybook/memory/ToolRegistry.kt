@@ -2,7 +2,7 @@ package tw.daybook.memory
 
 import java.util.concurrent.CancellationException
 
-private val identifier = Regex("[a-z][a-z0-9._-]{0,47}")
+internal val toolIdentifier = Regex("[a-z][a-z0-9._-]{0,47}")
 
 /** Only a registered instance can execute the captured read. Inputs must be immutable values. */
 class ReadTool<I : Any, T : Any>(
@@ -10,7 +10,7 @@ class ReadTool<I : Any, T : Any>(
     private val accepts: (I) -> Boolean,
     private val read: suspend (I, T?) -> Proposal<T>?
 ) {
-    init { require(identifier.matches(id)) { "Invalid tool identifier" } }
+    init { require(toolIdentifier.matches(id)) { "Invalid tool identifier" } }
 
     fun request(input: I): ToolCall<T> = ToolCall(this, { accepts(input) }) { previous ->
         read(input, previous)
@@ -29,7 +29,7 @@ class AgentSkill<Q : Any, T : Any>(
     val id: String,
     internal val plan: (Q) -> ToolCall<T>?
 ) {
-    init { require(identifier.matches(id)) { "Invalid skill identifier" } }
+    init { require(toolIdentifier.matches(id)) { "Invalid skill identifier" } }
 }
 
 enum class Outcome {
@@ -78,6 +78,20 @@ class ToolRegistry<Q : Any, T : Any>(
         session: MemorySession<T>,
         ticket: Turn<T>,
         resolve: suspend (Utterance, T?) -> Q?
+    ): SkillResult<T> = guarded(session, ticket, { true }, { _, _ -> true }, { true }, resolve)
+
+    internal fun intersects(allowed: (String, String) -> Boolean) = enabled.any { skill ->
+        permissions.getValue(skill.id).any { tool -> allowed(skill.id, tool) }
+    }
+
+    /** Policy gates are internal. They can narrow the registry, never substitute another call. */
+    internal suspend fun guarded(
+        session: MemorySession<T>,
+        ticket: Turn<T>,
+        canRoute: () -> Boolean,
+        canRead: (String, String) -> Boolean,
+        accept: (Evidence) -> Boolean,
+        resolve: suspend (Utterance, T?) -> Q?
     ): SkillResult<T> {
         var status = Outcome.IGNORED
         var skillId: String? = null
@@ -99,6 +113,10 @@ class ToolRegistry<Q : Any, T : Any>(
             status = Outcome.NO_MATCH
             if (enabled.isEmpty()) return@read null
             try {
+                if (!canRoute()) {
+                    status = Outcome.DENIED
+                    return@read null
+                }
                 val query = resolve(ticket.input, previous)
                 if (!inScope() || query == null) return@read null
                 var chosen: ToolCall<T>? = null
@@ -124,11 +142,15 @@ class ToolRegistry<Q : Any, T : Any>(
                     return@read null
                 }
                 if (!inScope()) return@read null
+                if (!canRead(checkNotNull(skillId), key)) {
+                    status = Outcome.DENIED
+                    return@read null
+                }
                 calls++
                 val proposal = call.execute(previous)
                 if (!inScope()) return@read null
                 status = if (proposal == null) Outcome.EMPTY else Outcome.REJECTED
-                proposal
+                proposal?.takeIf { accept(it.evidence) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

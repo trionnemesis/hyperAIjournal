@@ -1,0 +1,55 @@
+package tw.daybook.pocket
+
+import tw.daybook.memory.PolicyEngine
+import tw.daybook.memory.StopReason
+import tw.daybook.memory.WorkflowReport
+
+/** A call takes a snapshot of the scopes the user saw at startup. */
+internal object LiveHarness {
+    const val READ_LIMIT=48
+    const val SHARE_LIMIT=12
+    const val QUICK_BUTTON="同意付費並開始 Live"
+    const val SHARE_BUTTON="同意分享一次"
+    const val REPORT="查看本通處理紀錄"
+
+    fun quickAllowed(space:Space,text:String,registered:Boolean,modelPresent:Boolean)=
+        space==Space.WRITE && text.isEmpty() && registered && modelPresent
+
+    fun disclosure(skills:Set<LiveSkill>):String {
+        val choices=LiveSkill.entries.filter{it in skills}.joinToString("、"){it.title}
+        val search=if(choices.isEmpty())"不會自動搜尋。" else "自動找$choices。"
+        val display=if(LiveSkill.CARDS in skills)"一般卡直接顯示，" else ""
+        return "原音送至 OpenAI，按時間計費，最多 5 分鐘。\n$search${display}逐筆同意才分享。"
+    }
+
+    fun policy(skills:Set<LiveSkill>,quick:Boolean):PolicyEngine {
+        val direct=if(quick && LiveSkill.CARDS in skills)setOf(LiveSkill.CARDS.tool) else emptySet()
+        return PolicyEngine(skills.associate{it.id to setOf(it.tool)},READ_LIMIT,SHARE_LIMIT,
+            manual=true,privateSelection=true,inlineTools=direct)
+    }
+
+    fun explain(stop:StopReason?)=when(stop){
+        StopReason.PERMISSION->"這次超出允許範圍，沒有分享。"
+        StopReason.READ_LIMIT->"本通已達自動搜尋上限，仍可暫停後手動選取。"
+        StopReason.SHARE_LIMIT->"本通已達記憶分享上限。"
+        StopReason.PROTECTED->"這筆內容受到保護，沒有分享。"
+        StopReason.EXPIRED,StopReason.STALE->"來源或授權已變動，請重新查詢。"
+        StopReason.INVALID,StopReason.AMBIGUOUS->"無法確認搜尋範圍，請換個說法。"
+        StopReason.CANCELLED->"先前的工作已取消。"
+        StopReason.FAILURE->"處理未完成，請核對分享狀態。"
+        StopReason.WORK_TIMEOUT->"手機處理逾時。"
+        StopReason.RECEIPT_TIMEOUT,StopReason.UNCONFIRMED->"尚未確認是否收到，請勿重複分享。"
+        StopReason.NO_MATCH->"沒有符合的推薦。"
+        null->""
+    }
+
+    fun describe(report:WorkflowReport)=with(report){
+        buildString {
+            append("手機讀取 $reads 次，找到 $offers 筆，分享前核對 $checks 次。\n")
+            append("搜尋共 $lookupMs 毫秒，核對共 $verifyMs 毫秒。\n")
+            append("已擋下 $blocked 次，中止 $cancelled 次，逾時 $timeouts 次，失敗 $failures 次。")
+            if(lastStop!=null)append("\n最近一次未完成的步驟　"+explain(lastStop))
+            append("\n僅計本通手機處理，離開草稿後清除。")
+        }
+    }
+}

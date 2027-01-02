@@ -36,3 +36,18 @@ changed_route | 0/0 | REROUTE=stale PREVIEW=blocked
 tool_failure | 1/0 | FAIL=failed REDISPATCH=ignored PREVIEW=blocked
 once | 1/1 | ASK=match REDISPATCH=ignored PREVIEW=open CONFIRM=issued ACK=received
 replace | 2/1 | ASK=match PREVIEW=open REPLACE=other CONFIRM=blocked PREVIEW=open CONFIRM=issued ACK=received
+# 1.5 portable workflow, policy, bounded diagnostics and the direct preview
+direct | 2/2 | ASK=match DIRECT=open CONFIRM=issued ACK=received MORE=other DIRECT=open CONFIRM=issued ACK=received
+direct_cancel | 1/1 | ASK=match DIRECT=open CANCEL=cancelled CONFIRM=blocked PREVIEW=open CONFIRM=issued ACK=received
+direct_denied | 1/1 | DIALOG=changed ASK=match DIRECT=blocked LAST=permission PREVIEW=open CONFIRM=issued ACK=received
+policy_denied | 0/0 | DISABLE=changed ASK=denied LAST=permission PREVIEW=blocked
+revoke_before | 1/0 | ASK=match DIRECT=open DISABLE=changed CONFIRM=blocked
+revoke_during | 1/1 | ASK=match DIRECT=open POLICY_CHANGE=blocked CONFIRM=blocked ASK=denied
+read_limit | 1/0 | ONE_READ=changed ASK=match ONE_READ=changed ASK=denied LAST=read_limit
+failed_read_cost | 1/0 | ONE_READ=changed FAIL=failed LAST=failure ASK=denied LAST=read_limit
+share_limit | 2/1 | ONE_SHARE=changed ASK=match PREVIEW=open CONFIRM=issued TIMEOUT=unconfirmed MORE=other DIRECT=blocked LAST=share_limit PAUSE=paused CHOOSE=blocked
+manual_denied | 0/0 | NO_MANUAL=changed PAUSE=paused CHOOSE=blocked LAST=permission
+failed_send | 1/1 | ASK=match DIRECT=open SEND_FAIL=issued LAST=failure ACK=ignored CONFIRM=blocked
+throw_recover | 2/2 | ASK=match PREVIEW=open SEND_THROW=issued LAST=failure CONFIRM=blocked ASK=match DIRECT=open CONFIRM=issued ACK=received
+late_ack | 1/1 | ASK=match DIRECT=open CONFIRM=issued LATE_ACK=unconfirmed LAST=receipt_timeout ACK=ignored
+resume | 1/1 | DISABLE=changed ASK=denied RENEW=changed ASK=match PREVIEW=open CONFIRM=issued ACK=received

@@ -17,7 +17,12 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
     private val day=LocalDate.of(2027,1,2)
     private var now=0L
     private var scope=SessionScope("A",Mode.LIVE)
-    private val agent=MemorySession<T>({now},{day},{scope})
+    private fun policy(reads:Int=48,shares:Int=12,direct:Boolean=true,manual:Boolean=true) =
+        PolicyEngine(mapOf(fixture.name+".recall" to setOf(fixture.name+".read")),reads,shares,
+            manual=manual,privateSelection=manual,
+            inlineTools=if(direct)setOf(fixture.name+".read") else emptySet())
+    private val agent=WorkflowEngine<T>({now},{day},{scope},policy(),historyLimit=8)
+    private var handoffs=0
     private var turn:Turn<T>?=null
     private var preview:Preview?=null
     private var version=1
@@ -77,7 +82,7 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             mapOf(skill.id to setOf(primary.id),conflict.id to setOf(other.id))
         val registry=ToolRegistry(listOf(primary,other),listOf(skill,conflict),policy)
         val before=reads
-        val execution=registry.dispatch(agent,current){utterance,_->
+        val execution=agent.dispatch(registry,current){utterance,_->
             if(action=="LATE_ROUTE")now+=5_000
             if(action=="REROUTE")agent.clear()
             utterance.words
@@ -111,11 +116,18 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             "OLDER"->return if(agent.begin(Utterance(count-1,"late"))==null)"ignored" else "extra"
             "REPEAT"->return if(agent.begin(checkNotNull(turn).input)==null)"ignored" else "extra"
             "ASSISTANT"->return if(agent.begin(Utterance(22,fixture.question,Speaker.ASSISTANT))==null)"ignored" else "extra"
-            "PREVIEW","CHOOSE","AUTO"->{
+            "DISABLE"->{agent.replacePolicy(PolicyEngine());return "changed"}
+            "RENEW"->{agent.replacePolicy(policy());return "changed"}
+            "ONE_READ"->{agent.replacePolicy(policy(reads=1));return "changed"}
+            "ONE_SHARE"->{agent.replacePolicy(policy(shares=1));return "changed"}
+            "DIALOG"->{agent.replacePolicy(policy(direct=false));return "changed"}
+            "NO_MANUAL"->{agent.replacePolicy(policy(manual=false));return "changed"}
+            "LAST"->return agent.snapshot().lastStop?.name?.lowercase() ?: "none"
+            "DIRECT","PREVIEW","CHOOSE","AUTO"->{
                 preview=when(action){
                     "CHOOSE"->agent.manual(evidence(),selected=true)
                     "AUTO"->agent.manual(evidence())
-                    else->agent.preview(checkNotNull(turn))
+                    else->agent.preview(checkNotNull(turn),inline=action=="DIRECT")
                 }
                 return if(preview==null)"blocked" else "open"
             }
@@ -127,18 +139,31 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             "REMOVE"->{removed=true;return "changed"}
             "SWITCH"->{scope=scope.copy(workspace="B");return "changed"}
             "WAIT"->{now+=90_000;return "expired"}
-            "CONFIRM","LATE_CONFIRM","INTERRUPT_CONFIRM"->{
+            "CONFIRM","LATE_CONFIRM","INTERRUPT_CONFIRM","POLICY_CHANGE","SEND_FAIL","SEND_THROW"->{
                 val p=checkNotNull(preview)
-                val delivery=agent.authorize(p){
+                var verified=false
+                val sent=agent.confirm(p,{
                     checks++
                     if(action=="LATE_CONFIRM")now+=5_000
                     if(action=="INTERRUPT_CONFIRM")agent.clear()
+                    if(action=="POLICY_CHANGE")agent.replacePolicy(PolicyEngine())
                     if(removed)null else evidence()
+                }){delivery->
+                    handoffs++
+                    verified=delivery.text==p.text && delivery.text==fixture.render(item) && delivery.mode==scope.mode
+                    if(action=="SEND_THROW")error("synthetic transport error")
+                    action!="SEND_FAIL"
                 } ?: return "blocked"
-                check(delivery.text==p.text && delivery.text==fixture.render(item) && delivery.mode==scope.mode)
+                check(verified)
                 old=id
-                id=delivery.id
+                id=sent.id
                 return "issued"
+            }
+            "LATE_ACK"->{
+                now+=agent.receiptMs
+                if(!agent.receipt(id,true))return "ignored"
+                check(agent.snapshot().lastStop==StopReason.RECEIPT_TIMEOUT)
+                return "unconfirmed"
             }
             "ACK","STALE","TIMEOUT"->{
                 if(!agent.receipt(if(action=="STALE")old else id,action!="TIMEOUT"))return "ignored"
@@ -154,14 +179,17 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             val (action,expected)=step.split('=').also {require(it.size==2)}
             check(act(action)==expected){"${fixture.name}/$id failed at step ${i+1}"}
             if(expected=="issued")issues++
-            check(agent.stats.issued==issues)
+            check(agent.stats.issued==issues && handoffs==issues)
         }
         check(budget=="$reads/$checks"){"${fixture.name}/$id lookup or verification count changed"}
         check(registeredCalls==reads)
         val stats=agent.stats
         check(!stats.waiting && stats.received+stats.unconfirmed==issues)
         agent.close()
-        """{"domain":"${fixture.name}","case":"$id","steps":${steps.size},"dispatches":$dispatches,"denied":$denied,"reads":$reads,"checks":$checks,"issued":$issues,"received":${stats.received},"unconfirmed":${stats.unconfirmed}}"""
+        val report=agent.snapshot()
+        check(report.stats==stats && report.reads==reads && report.checks==checks)
+        check(report.recent.size<=8 && report.recent.last().stage==Stage.CLOSE)
+        """{"events":${report.events},"blocked":${report.blocked},"failures":${report.failures},"timeouts":${report.timeouts},"domain":"${fixture.name}","case":"$id","steps":${steps.size},"dispatches":$dispatches,"denied":$denied,"reads":$reads,"checks":$checks,"issued":$issues,"received":${stats.received},"unconfirmed":${stats.unconfirmed}}"""
     }
 }
 
@@ -175,7 +203,7 @@ object Replay {
             require(id.matches(Regex("[a-z_]+")) && ids.add(id))
             val steps=script.split(' ')
             listOf(Playback(journal).run(id,budget,steps),Playback(handover).run(id,budget,steps))
-        }.also {check(ids.size>=36)}
+        }.also {check(ids.size>=50)}
     }
     @JvmStatic fun main(args:Array<String>){
         val file=File(args.single(),"reports/replay/summary.json")
@@ -196,7 +224,7 @@ class ReplayTest {
     }
     @Test fun repeatableAndNoPayloadInReport(){
         val first=Replay.run()
-        check(first==Replay.run() && first.size>=72)
+        check(first==Replay.run() && first.size>=100)
         check(first.none{it.contains("烏龍茶") || it.contains("風扇") || it.contains("還有嗎")})
     }
 }

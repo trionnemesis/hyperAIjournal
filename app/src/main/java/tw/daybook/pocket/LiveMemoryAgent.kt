@@ -10,6 +10,7 @@ import tw.daybook.memory.ReadTool
 import tw.daybook.memory.SkillResult
 import tw.daybook.memory.ToolRegistry
 import tw.daybook.memory.Turn
+import tw.daybook.memory.WorkflowEngine
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -69,6 +70,21 @@ internal class LiveMemoryAgent(
         session:MemorySession<LiveSuggestion>,ticket:Turn<LiveSuggestion>,day:LocalDate,now:Long,
         selected:Set<LiveSkill> = LiveSkill.defaults,onLookup:()->Unit={}
     ):SkillResult<LiveSuggestion> {
+        return registry(day,now,selected,onLookup).dispatch(session,ticket){input,last->
+            withContext(Dispatchers.IO){resolve(input.words,last,day,now)}
+        }
+    }
+
+    suspend fun dispatch(
+        flow:WorkflowEngine<LiveSuggestion>,ticket:Turn<LiveSuggestion>,day:LocalDate,now:Long,
+        selected:Set<LiveSkill> = LiveSkill.defaults,onLookup:()->Unit={}
+    ):SkillResult<LiveSuggestion> {
+        return flow.dispatch(registry(day,now,selected,onLookup),ticket){input,last->
+            withContext(Dispatchers.IO){resolve(input.words,last,day,now)}
+        }
+    }
+
+    private fun registry(day:LocalDate,now:Long,selected:Set<LiveSkill>,onLookup:()->Unit):ToolRegistry<Lookup,LiveSuggestion>{
         val cards=ReadTool<CardQuery,LiveSuggestion>(LiveSkill.CARDS.tool,
             {it.topic.isNotBlank() && it.topic.length<=160}){ query,last->
             onLookup()
@@ -100,10 +116,7 @@ internal class LiveMemoryAgent(
                 if(q is DiaryQuery && q.spec.planOnly)plan.request(q.spec) else null
             }
         )
-        val registry=ToolRegistry(listOf(cards,summary,plan),skills,selected.associate{it.id to setOf(it.tool)})
-        return registry.dispatch(session,ticket){input,last->
-            withContext(Dispatchers.IO){resolve(input.words,last,day,now)}
-        }
+        return ToolRegistry(listOf(cards,summary,plan),skills,selected.associate{it.id to setOf(it.tool)})
     }
 
     private suspend fun resolve(input:String,last:LiveSuggestion?,day:LocalDate,now:Long):Lookup? {
