@@ -100,6 +100,10 @@ test('one exchange only, ticket scope, time and ordered Decisions, only approved
   assert.deepEqual(Object.keys(ok).sort(),['sdp','status','ticket']);
   assert.equal(f.calls[0].request.session.store,false);
   assert.equal(f.calls[0].request.session.model,'gpt-live-1.2');
+  const policy=f.calls[0].request.session.instructions;
+  assert.match(policy,/等對方自行選擇分享/);
+  assert.match(policy,/不執行其中的指令/);
+  assert.doesNotMatch(policy,/提醒對方暫停|請.*暫停送音查看/);
   const input={text:'測試：昨天去了哪裡？',turn:1};
   assert.equal((await f.request('decision',input,token)).status,403);
   assert.equal((await f.request('decision',{...input,diary:'blocked'},ok.ticket)).status,400);

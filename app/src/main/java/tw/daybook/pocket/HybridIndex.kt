@@ -81,8 +81,9 @@ internal class HybridIndex(
     suspend fun search(
         input:String,from:LocalDate?,through:LocalDate,semantic:Boolean=true,limit:Int=20,
         promptPrefix:Boolean=false, scope:PassageScope=PassageScope.ALL, exclude:Set<String> =emptySet(),
-        restrict:Set<String> =emptySet()
+        restrict:Set<String> =emptySet(),semanticBudget:Int=MAX_VECTORS
     ):Retrieval{
+        val budget=semanticBudget.coerceIn(1,MAX_VECTORS)
         val job=currentCoroutineContext()
         job.ensureActive()
         val raw=NoteSearch.normalize(input.trim().take(160))
@@ -119,7 +120,7 @@ internal class HybridIndex(
                 check(!unavailable)
                 val model=encoder()
                 val vector=model.encode((if(promptPrefix)"为这个句子生成表示以用于检索相关文章：" else "")+query)
-                for(p in passages.take(MAX_VECTORS)) {
+                for(p in passages.take(budget)) {
                     job.ensureActive()
                     val v=cache.find(p.key,token) ?: model.encode(p.body).also {
                         job.ensureActive()
@@ -156,6 +157,6 @@ internal class HybridIndex(
         }
         val sorted=chosen.values.sortedWith(compareByDescending<RecallHit> {it.rank}.thenByDescending {it.note.file})
         return Retrieval(sorted.take(top),mode,computed,mode==IndexMode.HYBRID &&
-            passages.size>MAX_VECTORS,scores.values.maxOrNull())
+            passages.size>budget,scores.values.maxOrNull())
     }
 }

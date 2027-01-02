@@ -25,6 +25,24 @@ class Transcript {
             last = maxOf(last, part.end)
         }
     }
+    /** Reconstruct only the latest turn. Keep the full transcript unchanged for drafting. */
+    internal fun latestUser():LiveUtterance? {
+        val parts=events.values.filter { it.user }.sortedBy { it.start }
+        if(parts.isEmpty())return null
+        val reply=events.values.filter { !it.user && it.start<parts.last().start }.maxOfOrNull { it.start }
+        var first=parts.lastIndex
+        while(first>0){
+            val before=parts[first-1]
+            val after=parts[first]
+            val ended=before.delta.trimEnd().lastOrNull()?.let { it=='？' || it=='?' }==true
+            if(after.start-before.end>=1300 || (reply!=null && reply>=before.end && reply<after.start) ||
+                (ended && after.delta.any(Char::isLetterOrDigit)))break
+            first--
+        }
+        val raw=parts.subList(first,parts.size).joinToString("") { it.delta }
+        val words=raw.trim().trimEnd('。','！','!','？','?','，',',','、',' ').trim()
+        return LiveUtterance(parts[first].start,words)
+    }
     fun mine() = speaker(true)
     fun theirs() = speaker(false)
 }

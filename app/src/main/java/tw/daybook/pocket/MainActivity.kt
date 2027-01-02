@@ -18,11 +18,13 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 
 class MainActivity : BookActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var vault: Vault
     private var live: LiveLink? = null
+    private var closeLivePreview:(()->Unit)?=null
     private var transcript = Transcript()
     private val micRequest = MicRequest()
     private var timerJob: Job? = null
@@ -196,7 +198,7 @@ class MainActivity : BookActivity() {
         val paired=DeviceIdentity.registered(this)
         stack.add(card().apply{
             add(label("即時語音",19,dark,true))
-            add(label("和拾日說說今天。結束時，手機只用你的發言整理草稿。",15,muted),top=8)
+            add(label("問起過去，手機會幫你找記憶。可以接著問，結束後只用你的話整理草稿。",15,muted),top=8)
             if(paired){
                 add(button("開始聊一聊"){start(DeviceIdentity.PRIVATE)},top=14)
             }else if(DeviceIdentity.available){
@@ -567,7 +569,7 @@ class MainActivity : BookActivity() {
     }
     private fun askLive(code:String) {
         val via=if(code==DeviceIdentity.PRIVATE)"私人服務" else "電腦配對"
-        confirm("開始即時語音？","透過$via 建立連線，原音會傳給 OpenAI 並計費。請勿說出私密資訊。每通最多 5 分鐘，離開畫面會中止。日記草稿留在手機，確認後才寫入。","同意並連線") {
+        confirm("開始即時語音？","透過$via 建立連線，原音會傳給 OpenAI 並計費。請勿說出私密資訊。每通最多 5 分鐘，離開畫面會中止。手機可依你的發言自動找一般記憶與日記，隨時可關閉。逐筆同意才分享，草稿確認後才寫入。","同意並連線") {
             val ticket=micRequest.checkLive()
             scope.launch {
                 val verified=checking?.await()==true
@@ -584,28 +586,130 @@ class MainActivity : BookActivity() {
         val hint=label("",14,clay,true)
         val results=Column()
         private val suggestions=Column()
-        val lookup=secondary("暫停送音 · 查本機記憶"){live?.command("pause")}.apply{isEnabled=false}
+        val lookup=secondary("暫停送音 · 手動查詢"){pauseLive()}.apply{isEnabled=false}
+        private fun pauseLive(){
+            resetAgent()
+            lookup.isEnabled=false
+            live?.command("pause")
+        }
         private var revision=0
         private var job:Job?=null
         private var pending=false
         private var prior:RecallTurn?=null
+        val inline=Column().apply{isGone=true}
+        private val context=LiveWindow()
+        private val serial=kotlinx.coroutines.sync.Mutex()
+        private var enabled=true
         private var ranking:Job?=null
+        private var expiry:Job?=null
+        private var dialog:android.app.AlertDialog?=null
         private var lateCaption:((String)->Unit)?=null
-        fun topic(words:String){
+        val toggle=secondary("自動找記憶 · 開"){toggleAgent()}
+        private fun toggleAgent(){
+            enabled=!enabled
+            resetAgent()
+            toggle.text=if(enabled)"自動找記憶 · 開" else "自動找記憶 · 關"
+            if(!pending)hint.text=if(enabled)"下次提問時，手機會幫你找。" else "本通已關閉自動搜尋。仍可暫停後手選。"
+        }
+        private fun dismissInline(){
+            ranking?.cancel()
+            expiry?.cancel()
+            dialog?.dismiss()
+            dialog=null
+            inline.removeAllViews()
+            inline.isGone=true
+        }
+        fun resetAgent(){
+            dismissInline()
+            context.clear()
+        }
+        private fun foreground()=started && !isFinishing && !isDestroyed && screen==Screen.CALL &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        fun topic(input:LiveUtterance){
             if(lookup.isGone){
-                lateCaption?.invoke(words)
+                lateCaption?.invoke(input.words)
                 return
             }
-            ranking?.cancel()
-            ranking=scope.launch{
-                delay(550)
-                val folder=vault.tree ?: return@launch
-                val matches=try{withContext(Dispatchers.IO){
-                    Adaptive.recommend(CardStore(applicationContext,folder.toString()).read().rows,words)
-                }}catch(_:Exception){return@launch}
-                if(isActive && live!=null && screen==Screen.CALL && vault.tree==folder){
-                    lookup.text=if(matches.isEmpty())"暫停送音 · 查本機記憶" else "有 ${matches.size} 筆相關記憶 · 暫停送音查看"
+            if(!enabled || !foreground() || !lookup.isEnabled)return
+            val call=live ?: return
+            val folder=vault.tree ?: return
+            val ticket=context.begin(input) ?: return
+            dismissInline()
+            val store by lazy { CardStore(applicationContext,folder.toString()) }
+            val agent=LiveMemoryAgent({store.read()},{vault.memory(folder)}){BgeEncoder(applicationContext)}
+            fun current()=foreground() && enabled && !lookup.isGone && lookup.isEnabled && live===call &&
+                folder==vault.tree && context.current(ticket)
+            expiry=scope.launch{
+                delay(LiveSuggestion.TTL)
+                if(context.current(ticket))resetAgent()
+            }
+            ranking=scope.launch {
+                delay(650)
+                if(!current())return@launch
+                var lookedUp=false
+                val result=try{
+                    withTimeoutOrNull(4500){
+                        withContext(Dispatchers.IO){
+                            serial.withLock {
+                                agent.find(input.words,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),ticket.previous){
+                                    withContext(Dispatchers.Main.immediate){
+                                        if(!current())throw CancellationException()
+                                        lookedUp=true
+                                        if(!pending)hint.text=""
+                                        inline.isGone=false
+                                        inline.add(label("正在手機找記憶…",14,teal))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){null}
+                if(!isActive || !current() || !context.accept(ticket,result))return@launch
+                inline.removeAllViews()
+                if(result==null){
+                    if(lookedUp)inline.add(label("這次沒找到可推薦的內容。可以換個說法，或暫停後手動查詢。",14,muted))
+                    return@launch
                 }
+                val kind=if(result.card!=null)"一般記憶" else "日記摘錄"
+                val title=if(result.depth==0)"找到一筆$kind" else "接續上題 · $kind"
+                inline.isGone=false
+                inline.add(button("$title · 預覽") preview@{
+                    if(!current() || dialog!=null)return@preview
+                    if(pending){toast("請等上次分享確認。");return@preview}
+                    val message="麥克風仍開啟。只把下方文字傳給 OpenAI，可能朗讀，送出後無法收回。\n\n${result.text}"
+                    dialog=android.app.AlertDialog.Builder(this@MainActivity).setTitle("只分享這一筆給 Live？")
+                        .setMessage(message).setNegativeButton("不分享",null)
+                        .setPositiveButton("同意分享一次") consent@{_,_->
+                            if(!current() || pending || !context.claim(ticket,result,SystemClock.elapsedRealtime()))return@consent
+                            inline.removeAllViews()
+                            inline.isGone=true
+                            ranking=scope.launch grant@{
+                                val valid=try{
+                                    withTimeoutOrNull(4500){
+                                        withContext(Dispatchers.IO){
+                                            val shelf=if(result.diary!=null)vault.memory(folder) else null
+                                            result.valid(store.read(),shelf,java.time.LocalDate.now())
+                                        }
+                                    }==true
+                                }catch(e:CancellationException){throw e}
+                                catch(_:Exception){false}
+                                if(!isActive || !current() || pending)return@grant
+                                if(!valid || !result.fresh(SystemClock.elapsedRealtime())){
+                                    resetAgent()
+                                    hint.text="記憶已變動或無法核對，未分享。"
+                                    return@grant
+                                }
+                                pending=true
+                                call.command("shareLive",result.text)
+                            }
+                        }.create().also { prompt->
+                            prompt.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            prompt.setOnDismissListener { if(dialog===prompt)dialog=null }
+                            prompt.show()
+                        }
+                })
+                inline.add(label("只在手機找到，尚未分享。可以接著問「還有別的嗎？」",13,teal),top=6)
             }
         }
         private fun invalidate(){
@@ -614,15 +718,16 @@ class MainActivity : BookActivity() {
             results.removeAllViews()
             suggestions.removeAllViews()
         }
-        fun clear(){lateCaption=null;ranking?.cancel();invalidate();holder.removeAllViews()}
+        fun clear(){lateCaption=null;resetAgent();invalidate();holder.removeAllViews()}
         fun state(value:String){
             when(value){
                 "paused"->{
                     lookup.visibility=View.GONE
+                    toggle.isGone=true
                     review()
                     holder.post{scroll.smoothScrollTo(0,(holder.top-dp(76)).coerceAtLeast(0))}
                 }
-                "resumed"->{lookup.visibility=View.VISIBLE;hint.text="已恢復送音。";scroll.smoothScrollTo(0,0)}
+                "resumed"->{lookup.visibility=View.VISIBLE;lookup.isEnabled=true;toggle.isGone=false;hint.text="已恢復送音。";scroll.smoothScrollTo(0,0)}
                 "pending"->hint.setText(R.string.live_pending)
                 "shared"->{pending=false;hint.setText(R.string.live_shared)}
                 "unconfirmed"->{pending=false;hint.text="未確認是否收到，請勿重複分享。"}
@@ -634,7 +739,7 @@ class MainActivity : BookActivity() {
             hint.text="已暫停送音，通話仍計費。請校對問題。"
             var updating=false
             var refresh:(()->Unit)?=null
-            val query=field(transcript.mine().trim().substringAfterLast('\n').takeLast(160),"例如上週跑步、那這週呢？",2){
+            val query=field(transcript.latestUser()?.words.orEmpty().takeLast(160),"例如上週跑步、那這週呢？",2){
                 invalidate()
                 if(!updating)lateCaption=null
                 refresh?.invoke()
@@ -648,7 +753,7 @@ class MainActivity : BookActivity() {
                 suggestions.removeAllViews()
                 val id=revision
                 fun current()=started && screen==Screen.CALL && live===call && id==revision && vault.tree==folder
-                val store=CardStore(applicationContext,folder.toString())
+                val store by lazy { CardStore(applicationContext,folder.toString()) }
                 if(!automatic)lateCaption=null
                 hint.text=if(automatic)"已暫停送音，通話仍計費。正在比對一般記憶…" else "只在手機選取一筆，尚未分享。"
                 job=scope.launch{
@@ -711,7 +816,7 @@ class MainActivity : BookActivity() {
                 }
             }
             holder.add(secondary("手動選一筆記憶"){showCards(false)},top=8)
-            refresh={if(!pending)showCards(true)}
+            refresh={if(enabled && !pending)showCards(true)}
             lateCaption={words->
                 val latest=words.trim().substringAfterLast('\n').takeLast(160)
                 if(!pending && latest.isNotBlank() && latest!=query.text.toString()){
@@ -719,7 +824,7 @@ class MainActivity : BookActivity() {
                     try{query.setText(latest)}finally{updating=false}
                 }
             }
-            showCards(true)
+            if(enabled && !pending)showCards(true)
             val contextLabel=label("",14,teal,true)
             fun contextText(){
                 contextLabel.text=prior?.let { "可追問「更早之前呢？」或「下一步呢？」 · "+it.query.rangeLabel() } ?: "可問上週、昨天或最近 7 天。"
@@ -743,7 +848,8 @@ class MainActivity : BookActivity() {
                 }
                 invalidate()
                 val id=revision
-                fun current()=started && live===call && revision==id && screen==Screen.CALL
+                val folder=vault.tree ?: return
+                fun current()=foreground() && lookup.isGone && live===call && revision==id && vault.tree==folder
                 fun execute(){
                     if(!current())return
                     hint.text=if(decide)"正在分類問題…" else "正在本機搜尋…"
@@ -761,11 +867,8 @@ class MainActivity : BookActivity() {
                             if(intent!="recall")return@launch
                             val anchor=prior
                             val (spec,turn)=withContext(Dispatchers.IO){
-                                val folder=requireNotNull(vault.tree)
                                 val data=vault.memory(folder)
-                                val protected=CardStore(applicationContext,folder.toString()).read().rows
-                                    .filter{it.privacy!=Privacy.NORMAL || it.expired()}.mapNotNull{it.source}.toSet()
-                                val shelf=data.copy(notes=data.notes.filterNot{it.id in protected})
+                                val shelf=CardStore(applicationContext,folder.toString()).read().liveShelf(data,java.time.LocalDate.now())
                                 val spec=LiveRecall.plan(q,java.time.LocalDate.now(),anchor,shelf)
                                 if(spec.error!=null)return@withContext spec to null
                                 HybridIndex(shelf.notes,VectorMemo()){BgeEncoder(applicationContext)}.use {
@@ -788,10 +891,24 @@ class MainActivity : BookActivity() {
                                 results.add(secondary("預覽分享給 Live"){
                                     val value=clip.text.toString().trim()
                                     if(pending)toast("請等待上次送出結果。")
-                                    else if(value.isBlank() || value.any{it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt()})toast("請使用單行純文字。")
+                                    else if(!Confirmed.valid(value))toast("請使用單行純文字。")
                                     else confirm("將傳給 OpenAI，可能朗讀","只分享以下內容，送出後無法收回。\n\n$value","分享這一段"){
-                                        if(current() && clip.text.toString().trim()==value){
-                                            invalidate()
+                                        if(!current() || pending || clip.text.toString().trim()!=value)return@confirm
+                                        invalidate()
+                                        val grant=revision
+                                        job=scope.launch checkSource@{
+                                            val valid=try{
+                                                withTimeoutOrNull(4500){withContext(Dispatchers.IO){
+                                                    val data=vault.memory(folder)
+                                                    val today=java.time.LocalDate.now()
+                                                    val source=CardStore(applicationContext,folder.toString()).read().liveShelf(data,today)
+                                                    hit.note.day<=today && spec.permits(hit) && hit.note in source.notes
+                                                }}==true
+                                            }catch(e:CancellationException){throw e}
+                                            catch(_:Exception){false}
+                                            if(!isActive || !foreground() || !lookup.isGone || revision!=grant ||
+                                                pending || live!==call || vault.tree!=folder)return@checkSource
+                                            if(!valid){hint.text="日記已變動或無法核對，未分享。";return@checkSource}
                                             pending=true
                                             call.command("share",value)
                                         }
@@ -820,14 +937,19 @@ class MainActivity : BookActivity() {
         val stack=body()
         val status=label("連線中…",25,dark,true)
         stack.add(status,top=20)
-        stack.add(label("原生 Live  ·  麥克風音訊會送到 OpenAI",14,clay,true),top=8)
-        val mine=label("連線完成後就可以說話。",17,dark).apply{maxLines=4;ellipsize=TextUtils.TruncateAt.START}
-        val theirs=label("等待回覆…",16,muted).apply{maxLines=4;ellipsize=TextUtils.TruncateAt.START}
+        stack.add(label("麥克風音訊送至 OpenAI · 記憶逐筆授權",14,clay,true),top=8)
+        val mine=label("連線完成後就可以說話。",17,dark).apply{maxLines=3;ellipsize=TextUtils.TruncateAt.START}
+        val theirs=label("等待回覆…",16,muted).apply{maxLines=3;ellipsize=TextUtils.TruncateAt.START}
         stack.add(card().apply { add(label("我的話",13,teal,true)); add(mine,top=10) },top=24)
         stack.add(card().apply { add(label("拾日",13,teal,true)); add(theirs,top=10) },top=12)
         val end=button("取消連線",clay) { stopLive() }
         val panel=LivePanel()
-        stack.add(panel.lookup,top=16)
+        closeLivePreview=panel::resetAgent
+        stack.add(panel.inline,top=12)
+        stack.add(LinearLayout(this).apply{
+            add(panel.toggle,weight=1f)
+            add(panel.lookup,weight=1.25f,gap=6)
+        },top=10)
         stack.add(end,52,top=10)
         stack.add(panel.hint,top=8)
         stack.add(panel.holder,top=8)
@@ -848,10 +970,11 @@ class MainActivity : BookActivity() {
                 }
             },{ part ->
                 transcript.add(part)
-                if(part.user)panel.topic(transcript.mine().takeLast(160))
+                if(part.user)transcript.latestUser()?.let(panel::topic)
                 if (part.user) mine.text=transcript.mine().takeLast(170) else theirs.text=transcript.theirs().takeLast(130)
             },{ reason,confirmed ->
                 panel.clear()
+                closeLivePreview=null
                 live=null; timerJob?.cancel()
                 if(!isDestroyed && !isFinishing) {
                     val success=confirmed && (reason=="close_requested" || reason=="remote_hangup" || reason=="closed")
@@ -875,6 +998,7 @@ class MainActivity : BookActivity() {
         }
     }
     private fun stopLive() {
+        closeLivePreview?.invoke()
         timerJob?.cancel()
         busy("正在結束對話", "麥克風即將關閉，正在接收最後一段字幕。")
         live?.stop()
@@ -1136,6 +1260,7 @@ class MainActivity : BookActivity() {
         if(returningFromReview) returningFromReview=false else scheduleForegroundCheck()
     }
     override fun onPause() {
+        closeLivePreview?.invoke()
         micRequest.interruptCheck()
         if (speechJob?.isActive==true) cancelDictation()
         super.onPause()

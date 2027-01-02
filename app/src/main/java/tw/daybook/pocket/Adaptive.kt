@@ -8,11 +8,11 @@ internal object Adaptive{
     private val generic=setOf("喜歡","什麼","顏色","如何","今天","明天","最近","下週","昨天","現在","之前","習慣","知道","記得","分享","想要","請問","有沒","沒有","就是","那個","哪個","可以")
     private val hanGap=Regex("""(?<=[一-鿿])[\s　]+(?=[一-鿿])""")
     private val converter by lazy { runCatching { android.icu.text.Transliterator.getInstance("Hans-Hant") }.getOrNull() }
-    private fun terms(s:String):Set<String>{
+    fun normalize(s:String):String{
         val joined=s.replace(hanGap,"")
-        val normalized=converter?.let{ synchronized(it){it.transliterate(joined)} } ?: joined
-        return NoteSearch.anchors(normalized)-generic
+        return converter?.let{ synchronized(it){it.transliterate(joined)} } ?: joined
     }
+    private fun terms(s:String)=NoteSearch.anchors(normalize(s))-generic
     private fun rank(rows:List<Confirmed>,query:String):List<Confirmed>{
         val words=terms(query)
         if(words.isEmpty())return emptyList()

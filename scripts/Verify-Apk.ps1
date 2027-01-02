@@ -24,7 +24,7 @@ foreach($variant in @('poc','lab','debug')){
     if($LASTEXITCODE){throw 'Alignment error'}
     $manifest=(& "$tools\aapt2.exe" dump xmltree $apk --file AndroidManifest.xml) -join [Environment]::NewLine
     if($LASTEXITCODE -or !$manifest.Contains('package="'+$pkg+'"') -or
-        $manifest -notmatch 'versionName[^\n]*="1\.1\.0"' -or $manifest -notmatch 'versionCode[^\n]+=13\b' -or
+        $manifest -notmatch 'versionName[^\n]*="1\.2\.0"' -or $manifest -notmatch 'versionCode[^\n]+=14\b' -or
         $manifest -notmatch 'android:allowBackup[^=]+=false'){throw 'Wrong manifest or backup enabled'}
     $permissions=@(& "$tools\aapt2.exe" dump permissions $apk | Where-Object {$_ -match '^uses-permission:'})
     if($LASTEXITCODE){throw 'Unable to inspect permissions'}
