@@ -3,6 +3,10 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 gradlew text eol=lf
+# Keep the standalone memory-core distribution identical across Git checkout settings.
+gradle/wrapper/gradle-wrapper.properties text eol=lf
+memory-core/*.gradle text eol=lf
+memory-core/src/test/resources/replay.txt text eol=lf
 *.md text eol=lf
 *.kt text eol=lf
 *.jsonl text eol=lf
