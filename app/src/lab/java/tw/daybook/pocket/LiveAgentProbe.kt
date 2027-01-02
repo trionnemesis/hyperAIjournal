@@ -27,7 +27,15 @@ internal object LiveAgentProbe {
         var scans=0
         var loads=0
         val agent=LiveMemoryAgent({reads++;cards},{scans++;shelf}){loads++;BgeEncoder(app)}
-        suspend fun ask(q:String,last:LiveSuggestion?=null)=agent.find(q,today,elapsedRealtime(),last)
+        suspend fun ask(q:String,last:LiveSuggestion?=null):LiveSuggestion? {
+            val session=MemorySession<LiveSuggestion>({elapsedRealtime()},{today},{SessionScope("fixture",Mode.LIVE)})
+            if(last!=null){
+                val seed=checkNotNull(session.begin(Utterance(0,"seed")))
+                session.retrieve(seed){tw.daybook.memory.Proposal(last,last.source().evidence)}
+            }
+            val ticket=checkNotNull(session.begin(Utterance(1,q)))
+            return agent.dispatch(session,ticket,today,elapsedRealtime()).value
+        }
         val silent=listOf("你好","我剛剛買了一隻風箏","我忘了帶雨傘","別查了","幫我查密碼","還有別的嗎","你喜歡什麼顏色的風箏")
         for(q in silent)check(ask(q)==null)
         check(reads==0 && scans==0 && loads==0)

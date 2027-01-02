@@ -23,3 +23,16 @@ manual_live | 1/0 | PRIVATE=hidden CHOOSE=blocked
 pause_revoke | 1/0 | ASK=match PREVIEW=open PAUSE=paused CONFIRM=blocked
 in_flight | 2/2 | ASK=match PREVIEW=open CONFIRM=issued MORE=other PREVIEW=blocked ACK=received PREVIEW=open CONFIRM=issued ACK=received
 max_follow | 6/0 | ASK=match MORE=other MORE=match MORE=other MORE=match MORE=empty PREVIEW=blocked
+# 1.4 registration, routing, replacement and failure cases
+disabled | 0/0 | DISABLED=skip PREVIEW=blocked
+no_intent | 0/0 | NO_INTENT=skip PREVIEW=blocked
+ambiguous | 0/0 | AMBIGUOUS=ambiguous PREVIEW=blocked
+unregistered | 0/0 | MISSING=denied PREVIEW=blocked
+same_id | 0/0 | SPOOF=denied PREVIEW=blocked
+overreach | 0/0 | CROSS=denied PREVIEW=blocked
+invalid_input | 0/0 | INVALID=invalid PREVIEW=blocked
+late_route | 0/0 | LATE_ROUTE=timeout PREVIEW=blocked
+changed_route | 0/0 | REROUTE=stale PREVIEW=blocked
+tool_failure | 1/0 | FAIL=failed REDISPATCH=ignored PREVIEW=blocked
+once | 1/1 | ASK=match REDISPATCH=ignored PREVIEW=open CONFIRM=issued ACK=received
+replace | 2/1 | ASK=match PREVIEW=open REPLACE=other CONFIRM=blocked PREVIEW=open CONFIRM=issued ACK=received

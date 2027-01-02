@@ -2,6 +2,14 @@ package tw.daybook.pocket
 
 import java.time.LocalDate
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import tw.daybook.memory.AgentSkill
+import tw.daybook.memory.MemorySession
+import tw.daybook.memory.ReadTool
+import tw.daybook.memory.SkillResult
+import tw.daybook.memory.ToolRegistry
+import tw.daybook.memory.Turn
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -29,51 +37,114 @@ internal data class LiveSuggestion(
     }
 }
 
-/** Single-pass read-only tool loop. No network, writer, audio or consent capability. */
+/** The local selection controls automatic tools only. Unknown future skills start disabled. */
+internal enum class LiveSkill(val id:String,val tool:String,val title:String) {
+    CARDS("card.recall","card.search","一般記憶卡"),
+    SUMMARY("diary.recall","diary.summary","日記摘要"),
+    PLAN("diary.next","diary.plan","日記下一步");
+
+    companion object {
+        val defaults get()=setOf(CARDS,SUMMARY,PLAN)
+        fun fromIds(saved:Set<String>?):Set<LiveSkill> =
+            if(saved==null)defaults else entries.filterTo(mutableSetOf()){it.id in saved}
+        fun notice(selected:Set<LiveSkill>):String {
+            if(selected.isEmpty())return "本通不會自動搜尋記憶。"
+            val choices=entries.filter{it in selected}.joinToString("、"){it.title}
+            return "本通只會自動搜尋${choices}，可隨時關閉。"
+        }
+        fun allowCardSuggestions(selected:Set<LiveSkill>,enabled:Boolean)=enabled && CARDS in selected
+    }
+}
+
+/** Planning gets a query, never a file handle, model or consent capability. */
+private sealed interface Lookup
+private class CardQuery(val topic:String,val follow:Boolean):Lookup
+private class DiaryQuery(val spec:RecallQuery):Lookup
+
 internal class LiveMemoryAgent(
     private val read:()->Cards,private val notes:suspend ()->MemoryShelf,private val open:()->SentenceEncoder
 ) {
-    suspend fun find(input:String,day:LocalDate,now:Long,last:LiveSuggestion?,
-                     onLookup:suspend ()->Unit={}):LiveSuggestion? {
+    /** Session state always stays on the caller's dispatcher. Recognition and reads run on IO. */
+    suspend fun dispatch(
+        session:MemorySession<LiveSuggestion>,ticket:Turn<LiveSuggestion>,day:LocalDate,now:Long,
+        selected:Set<LiveSkill> = LiveSkill.defaults,onLookup:()->Unit={}
+    ):SkillResult<LiveSuggestion> {
+        val cards=ReadTool<CardQuery,LiveSuggestion>(LiveSkill.CARDS.tool,
+            {it.topic.isNotBlank() && it.topic.length<=160}){ query,last->
+            onLookup()
+            withContext(Dispatchers.IO){
+                currentCoroutineContext().ensureActive()
+                card(query,last,day,now)?.proposal()
+            }
+        }
+        fun diaryTool(kind:LiveSkill)=ReadTool<RecallQuery,LiveSuggestion>(kind.tool,{spec->
+            spec.error==null && spec.through<=day && spec.planOnly==(kind==LiveSkill.PLAN) &&
+                (spec.from==null || spec.from<=spec.through)
+        }){spec,last->
+            onLookup()
+            withContext(Dispatchers.IO){
+                currentCoroutineContext().ensureActive()
+                diary(spec,last,day,now)?.proposal()
+            }
+        }
+        val summary=diaryTool(LiveSkill.SUMMARY)
+        val plan=diaryTool(LiveSkill.PLAN)
+        val skills=listOf(
+            AgentSkill<Lookup,LiveSuggestion>(LiveSkill.CARDS.id){q->
+                if(q is CardQuery)cards.request(q) else null
+            },
+            AgentSkill<Lookup,LiveSuggestion>(LiveSkill.SUMMARY.id){q->
+                if(q is DiaryQuery && !q.spec.planOnly)summary.request(q.spec) else null
+            },
+            AgentSkill<Lookup,LiveSuggestion>(LiveSkill.PLAN.id){q->
+                if(q is DiaryQuery && q.spec.planOnly)plan.request(q.spec) else null
+            }
+        )
+        val registry=ToolRegistry(listOf(cards,summary,plan),skills,selected.associate{it.id to setOf(it.tool)})
+        return registry.dispatch(session,ticket){input,last->
+            withContext(Dispatchers.IO){resolve(input.words,last,day,now)}
+        }
+    }
+
+    private suspend fun resolve(input:String,last:LiveSuggestion?,day:LocalDate,now:Long):Lookup? {
         val previous=last?.takeIf { it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
         val request=LiveIntent.decide(input,previous,open) ?: return null
         val anchor=previous?.takeIf { request.follow }
-        val depth=anchor?.let { it.depth+1 } ?: 0
+        if(!request.journal)return CardQuery(anchor?.topic ?: request.words,request.follow)
+        val query=RecallAgent.plan(request.words,day,anchor?.diary)
+        if(query.error!=null || request.follow!=query.follow)return null
+        return DiaryQuery(query)
+    }
+
+    private fun card(query:CardQuery,last:LiveSuggestion?,day:LocalDate,now:Long):LiveSuggestion? {
+        val anchor=last?.takeIf {query.follow}
+        val cards=read()
+        if(query.follow && anchor?.valid(cards,null,day)!=true)return null
+        val seen=anchor?.seen.orEmpty()
+        val candidate=Adaptive.recommend(cards.rows.filterNot {it.id in seen},query.topic,day).firstOrNull() ?: return null
+        return LiveSuggestion(query.topic,now,anchor?.let{it.depth+1} ?: 0,card=candidate,seen=seen+candidate.id)
+    }
+
+    private suspend fun diary(spec:RecallQuery,last:LiveSuggestion?,day:LocalDate,now:Long):LiveSuggestion? {
+        val anchor=last?.takeIf {spec.follow}
+        val data=notes()
         currentCoroutineContext().ensureActive()
-        val result=if(!request.journal){
-            onLookup()
-            val cards=read()
-            if(anchor!=null && !anchor.valid(cards,null,day))return null
-            val seen=anchor?.seen.orEmpty()
-            val topic=anchor?.topic ?: request.words
-            val candidate=Adaptive.recommend(cards.rows.filterNot {it.id in seen},topic,day).firstOrNull() ?: return null
-            LiveSuggestion(topic,now,depth,card=candidate,seen=seen+candidate.id)
-        }else{
-            val query=RecallAgent.plan(request.words,day,anchor?.diary)
-            if(query.error!=null || request.follow!=query.follow)return null
-            onLookup()
-            val data=notes()
-            val cards=read()
-            if(anchor!=null && !anchor.valid(cards,data,day))return null
-            val shelf=cards.liveShelf(data,day)
-            val spec=LiveRecall.plan(request.words,day,anchor?.diary,shelf)
-            if(spec.error!=null)return null
-            val turn=HybridIndex(shelf.notes,VectorMemo(),open).use { index->
-                val result=index.search(spec.topic,spec.from,spec.through,limit=3,promptPrefix=true,
-                    scope=if(spec.planOnly)PassageScope.PLAN else PassageScope.SUMMARY,
-                    exclude=spec.exclude,restrict=spec.restrict,semanticBudget=12)
-                val keywords=NoteSearch.anchors(spec.topic)-setOf("哪些","什麼","幾次","怎麼","如何","哪裡","喜歡")
-                val hit=result.hits.firstOrNull {
-                    val aligned=keywords.any { word->word in NoteSearch.normalize(it.passage) }
-                    spec.permits(it) && (spec.topic.isBlank() || it.lexical || (it.similarity ?: 0f)>=(if(aligned).48f else .70f))
-                } ?: return null
-                LiveRecall.turn(spec,listOf(hit)) ?: return null
-            }
-            // A plan-only follow-up narrows the source, but must not erase the topic on later turns.
-            val topic=anchor?.topic ?: spec.topic
-            LiveSuggestion(topic,now,depth,diary=turn.copy(query=spec.copy(topic=topic)))
+        val cards=read()
+        if(spec.follow && (anchor?.diary==null || !anchor.valid(cards,data,day)))return null
+        val shelf=cards.liveShelf(data,day)
+        val turn=HybridIndex(shelf.notes,VectorMemo(),open).use { index->
+            val result=index.search(spec.topic,spec.from,spec.through,limit=3,promptPrefix=true,
+                scope=if(spec.planOnly)PassageScope.PLAN else PassageScope.SUMMARY,
+                exclude=spec.exclude,restrict=spec.restrict,semanticBudget=12)
+            val keywords=NoteSearch.anchors(spec.topic)-setOf("哪些","什麼","幾次","怎麼","如何","哪裡","喜歡")
+            val hit=result.hits.firstOrNull {
+                val aligned=keywords.any { word->word in NoteSearch.normalize(it.passage) }
+                spec.permits(it) && (spec.topic.isBlank() || it.lexical || (it.similarity ?: 0f)>=(if(aligned).48f else .70f))
+            } ?: return null
+            LiveRecall.turn(spec,listOf(hit)) ?: return null
         }
-        currentCoroutineContext().ensureActive()
-        return result.takeIf { Confirmed.valid(it.text) }
+        // A plan-only follow-up narrows the source, but preserves the earlier topic.
+        val topic=anchor?.topic ?: spec.topic
+        return LiveSuggestion(topic,now,anchor?.let{it.depth+1} ?: 0,diary=turn.copy(query=spec.copy(topic=topic)))
     }
 }

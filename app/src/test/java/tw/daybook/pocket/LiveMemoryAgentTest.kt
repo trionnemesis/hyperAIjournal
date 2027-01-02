@@ -25,6 +25,17 @@ class LiveMemoryAgentTest {
     private var scans=0
     private val agent=LiveMemoryAgent({reads++;cards},{scans++;shelf}){error("offline")}
     private val question="我喜歡什麼顏色的風箏？"
+    /** Seed an explicitly chosen earlier result for the domain-level routing tests. */
+    private suspend fun LiveMemoryAgent.find(q:String,day:LocalDate,at:Long,last:LiveSuggestion?,
+                                             onLookup:()->Unit={}):LiveSuggestion? {
+        val window=MemorySession<LiveSuggestion>({at},{day},{SessionScope("test",Mode.LIVE)})
+        if(last!=null){
+            val prior=window.begin(Utterance(0,"seed"))!!
+            window.retrieve(prior){tw.daybook.memory.Proposal(last,last.source().evidence)}
+        }
+        val ticket=window.begin(Utterance(1,q)) ?: return null
+        return dispatch(window,ticket,day,at,onLookup=onLookup).value
+    }
     private suspend fun ask(q:String,previous:LiveSuggestion?=null,at:Long=1000L)=agent.find(q,today,at,previous)
 
     @Test fun chatterNegationAndUnanchoredFollowNeverRead()=runBlocking {
@@ -162,7 +173,7 @@ class LiveMemoryAgentTest {
     private val session=MemorySession<LiveSuggestion>({now},{today},{SessionScope("fixture",mode)})
     private suspend fun open(input:String,at:Long=0L):Pair<LiveSource,Preview> {
         val ticket=session.begin(LiveUtterance(at,input))!!
-        val result=session.retrieve(ticket){ask(input,it,now)?.proposal()}!!
+        val result=agent.dispatch(session,ticket,today,now).value!!
         return result.source() to session.preview(ticket)!!
     }
     @Test fun oneConsentMayBeClaimedOnlyOnceAndDoesNotEraseFollow()=runBlocking {
@@ -240,18 +251,18 @@ class LiveMemoryAgentTest {
         val t=Transcript()
         t.add(Fragment("ask",true,100,800,question))
         val one=session.begin(t.latestUser()!!)!!
-        session.retrieve(one){ask(one.input.words)?.proposal()}
+        agent.dispatch(session,one,today,now)
         val preview=session.preview(one)!!
         t.add(Fragment("prefix",true,0,99,"不要查，"))
         val revised=session.begin(t.latestUser()!!)!!
         assertNull(revised.previous)
         assertNull(session.authorize(preview){error("stale")})
-        assertNull(session.retrieve(revised){ask(revised.input.words)?.proposal()})
+        assertNull(agent.dispatch(session,revised,today,now).value)
         assertEquals(1,reads)
     }
     @Test fun revisedSubtitleAndPausedWindowCannotCommitOldResult()=runBlocking {
         val one=session.begin(LiveUtterance(0,question))!!
-        val first=session.retrieve(one){ask(question)?.proposal()}!!
+        val first=agent.dispatch(session,one,today,now).value!!
         assertNull(session.begin(LiveUtterance(0,question)))
         val follow=session.begin(LiveUtterance(2000,"還有"))!!
         assertEquals(first,follow.previous)

@@ -4,10 +4,12 @@ import android.Manifest
 import android.net.Uri
 import tw.daybook.memory.MemorySession
 import tw.daybook.memory.Mode
+import tw.daybook.memory.Outcome
 import tw.daybook.memory.Preview as MemoryPreview
 import tw.daybook.memory.SessionScope
 import tw.daybook.memory.Stats
 import androidx.core.view.isGone
+import androidx.core.content.edit
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
@@ -199,6 +201,34 @@ class MainActivity : BookActivity() {
         }
     }
 
+    private fun selectedSkills():Set<LiveSkill> {
+        val prefs=getSharedPreferences("live-skills",MODE_PRIVATE)
+        return try {LiveSkill.fromIds(prefs.getStringSet("enabled",null))}
+        catch(_:ClassCastException){emptySet()}
+    }
+
+    private fun skillPicker():Button {
+        fun title()=when(val count=selectedSkills().size){
+            0->"自動搜尋範圍 · 已關閉"
+            else->"自動搜尋範圍 · $count 項"
+        }
+        return link(title()){
+            val current=selectedSkills()
+            val kinds=LiveSkill.entries
+            val checked=BooleanArray(kinds.size){kinds[it] in current}
+            android.app.AlertDialog.Builder(this).setTitle("提問時，手機可以自動找什麼？")
+                .setMultiChoiceItems(kinds.map{it.title}.toTypedArray(),checked){_,i,selected->
+                    checked[i]=selected
+                }
+                .setNegativeButton("取消",null)
+                .setPositiveButton("套用範圍"){_,_->
+                    val ids=kinds.filterIndexed{i,_->checked[i]}.map{it.id}.toSet()
+                    getSharedPreferences("live-skills",MODE_PRIVATE).edit { putStringSet("enabled",ids) }
+                    if(screen==Screen.HOME && liveTab && live==null)home()
+                }.show()
+        }
+    }
+
     private fun chatPanel(stack:LinearLayout,ready:Boolean){
         fun start(code:String){
             if(!ready)toast("請先匯入手機模型。") else askLive(code)
@@ -213,6 +243,8 @@ class MainActivity : BookActivity() {
                 add(secondary("第一次使用 · 連結這支手機"){pairDevice()},top=14)
             }
             add(label("Live 1.2 會把聲音傳給 OpenAI，按時間計費，每通最多 5 分鐘。分享記憶前會請你確認。",13,clay),top=10)
+            add(skillPicker(),top=6)
+            add(label("範圍只影響自動推薦。你仍能暫停送音，手動選取。",13,muted))
         },top=16)
         stack.add(card().apply{
             add(label("只在手機聊",18,dark,true))
@@ -577,7 +609,7 @@ class MainActivity : BookActivity() {
     }
     private fun askLive(code:String) {
         val via=if(code==DeviceIdentity.PRIVATE)"私人服務" else "電腦配對"
-        confirm("開始即時語音？","透過$via 建立連線，原音會傳給 OpenAI 並計費。請勿說出私密資訊。每通最多 5 分鐘，離開畫面會中止。手機可依你的發言自動找一般記憶與日記，隨時可關閉。逐筆同意才分享，草稿確認後才寫入。","同意並連線") {
+        confirm("開始即時語音？","透過$via 建立連線，原音會傳給 OpenAI 並計費。請勿說出私密資訊。每通最多 5 分鐘，離開畫面會中止。${LiveSkill.notice(selectedSkills())}逐筆同意才分享，草稿確認後才寫入。","同意並連線") {
             val ticket=micRequest.checkLive()
             scope.launch {
                 val verified=checking?.await()==true
@@ -615,12 +647,15 @@ class MainActivity : BookActivity() {
         private var prior:RecallTurn?=null
         val inline=Column().apply{isGone=true}
         private val serial=kotlinx.coroutines.sync.Mutex()
-        private var enabled=true
+        private val skills=selectedSkills()
+        private var enabled=skills.isNotEmpty()
+        private val suggestCards get()=LiveSkill.allowCardSuggestions(skills,enabled)
         private var ranking:Job?=null
         private var expiry:Job?=null
         private var dialog:android.app.AlertDialog?=null
         private var lateCaption:((String)->Unit)?=null
-        val toggle=secondary("自動找記憶 · 開"){toggleAgent()}
+        val toggle=secondary(if(enabled)"自動找記憶 · 開" else "自動搜尋已關閉"){toggleAgent()}
+            .apply {isEnabled=skills.isNotEmpty()}
         private fun toggleAgent(){
             enabled=!enabled
             resetAgent()
@@ -674,21 +709,16 @@ class MainActivity : BookActivity() {
                 delay(650)
                 if(!current())return@launch
                 var lookedUp=false
-                val result=try{
-                    session.retrieve(ticket){ previous->
-                        withTimeoutOrNull(session.limits.workMs){
-                            withContext(Dispatchers.IO){
-                                serial.withLock {
-                                    agent.find(input.words,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),previous){
-                                        withContext(Dispatchers.Main.immediate){
-                                            if(!current())throw CancellationException()
-                                            lookedUp=true
-                                            if(!pending)hint.text=""
-                                            inline.isGone=false
-                                            inline.add(label("正在手機找記憶…",14,teal))
-                                        }
-                                    }?.proposal()
-                                }
+                val execution=try{
+                    withTimeoutOrNull(session.limits.workMs){
+                        serial.withLock {
+                            if(!current())throw CancellationException()
+                            agent.dispatch(session,ticket,java.time.LocalDate.now(),SystemClock.elapsedRealtime(),skills){
+                                if(!current())throw CancellationException()
+                                lookedUp=true
+                                if(!pending)hint.text=""
+                                inline.isGone=false
+                                inline.add(label("正在手機找記憶…",14,teal))
                             }
                         }
                     }
@@ -696,10 +726,21 @@ class MainActivity : BookActivity() {
                 catch(_:Exception){null}
                 if(!isActive || !current())return@launch
                 inline.removeAllViews()
+                val result=execution?.value
                 if(result==null){
-                    if(lookedUp)inline.add(label("這次沒找到可推薦的內容。可以換個說法，或暫停後手動查詢。",14,muted))
+                    val message=when(execution?.trace?.outcome){
+                        null,Outcome.TIMEOUT->"手機查詢逾時或已中斷，這次沒有分享。"
+                        Outcome.AMBIGUOUS,Outcome.FAILED,Outcome.INVALID,Outcome.DENIED->
+                            "這次無法確認搜尋範圍，請換個說法或手動查詢。"
+                        else->if(lookedUp)"這次沒找到可推薦的內容。可以換個說法，或暫停後手動查詢。" else null
+                    }
+                    if(execution==null)session.clear()
+                    inline.isGone=message==null
+                    if(message!=null)inline.add(label(message,14,muted))
                     return@launch
                 }
+                val used=skills.singleOrNull{it.id==execution.trace.skill && it.tool==execution.trace.tool}
+                    ?: return@launch resetAgent()
                 val kind=if(result.card!=null)"一般記憶" else "日記摘錄"
                 val title=if(result.depth==0)"找到一筆$kind" else "接續上題 · $kind"
                 inline.isGone=false
@@ -708,7 +749,7 @@ class MainActivity : BookActivity() {
                     if(pending){toast("請等上次分享確認。");return@preview}
                     present(call,folder,result.source(),session.preview(ticket),title,::current)
                 })
-                inline.add(label("只在手機找到，尚未分享。可以接著問「還有別的嗎？」",13,teal),top=6)
+                inline.add(label("手機搜尋 · ${used.title}　尚未分享。可問「還有別的嗎？」",13,teal),top=6)
             }
         }
 
@@ -808,6 +849,7 @@ class MainActivity : BookActivity() {
             holder.add(secondary("恢復送音並繼續 Live"){clear();call.microphone(false)})
             holder.add(suggestions,top=8)
             fun showCards(automatic:Boolean){
+                if(automatic && !suggestCards)return
                 if(pending){toast("請先等候上次分享結果。");return}
                 val folder=vault.tree ?: return
                 invalidate()
@@ -864,7 +906,7 @@ class MainActivity : BookActivity() {
                 }
             }
             holder.add(secondary("手動選一筆記憶"){showCards(false)},top=8)
-            refresh={if(enabled && !pending)showCards(true)}
+            refresh={if(suggestCards && !pending)showCards(true)}
             lateCaption={words->
                 val latest=words.trim().substringAfterLast('\n').takeLast(160)
                 if(!pending && latest.isNotBlank() && latest!=query.text.toString()){
@@ -872,7 +914,7 @@ class MainActivity : BookActivity() {
                     try{query.setText(latest)}finally{updating=false}
                 }
             }
-            if(enabled && !pending)showCards(true)
+            if(suggestCards && !pending)showCards(true)
             val contextLabel=label("",14,teal,true)
             fun contextText(){
                 contextLabel.text=prior?.let { "可追問「更早之前呢？」或「下一步呢？」 · "+it.query.rangeLabel() } ?: "可問上週、昨天或最近 7 天。"
@@ -887,7 +929,7 @@ class MainActivity : BookActivity() {
             options.add(contextLabel,top=8)
             options.add(link("清除本次查詢脈絡"){invalidate();prior=null;query.setText("");contextText()})
             options.add(query,top=8)
-            options.add(link("用這個問題重新推薦 · 只在手機比對"){showCards(true)})
+            if(suggestCards)options.add(link("用這個問題重新推薦 · 只在手機比對"){showCards(true)})
             fun ask(decide:Boolean){
                 lateCaption=null
                 val q=query.text.toString().trim()

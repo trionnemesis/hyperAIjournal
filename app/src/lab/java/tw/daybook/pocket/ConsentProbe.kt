@@ -24,7 +24,9 @@ internal object ConsentProbe {
         val agent=LiveMemoryAgent({store.read()},{error("card fixture")}){error("no encoder needed")}
         suspend fun request(at:Long,q:String):Pair<Turn<LiveSuggestion>,LiveSuggestion> {
             val turn=checkNotNull(session.begin(Utterance(at,q)))
-            val result=session.retrieve(turn){last->agent.find(q,day,elapsedRealtime(),last)?.proposal()}
+            val execution=agent.dispatch(session,turn,day,elapsedRealtime())
+            check(execution.trace==SkillTrace(Outcome.READY,LiveSkill.CARDS.id,LiveSkill.CARDS.tool,1))
+            val result=execution.value
             return turn to checkNotNull(result)
         }
         val start=elapsedRealtime()

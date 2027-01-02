@@ -29,30 +29,85 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
     private var count=0L
     private var reads=0
     private var checks=0
+    private var dispatches=0
+    private var denied=0
+    private var registeredCalls=0
     private fun evidence()=Evidence(item to version,fixture.render(item),access)
+
+    // The script controls the host fixture, never a string-to-function loader.
+    private suspend fun lookup(action:String):String {
+        if(action=="REPLACE")agent.clear()
+        val current=if(action=="REDISPATCH")checkNotNull(turn) else {
+            val user=Utterance(++count,if(action=="MORE")"還有嗎" else fixture.question)
+            agent.begin(user) ?: return "blocked"
+        }
+        turn=current
+        access=when(action){"PRIVATE"->Access.MANUAL;"LOCAL"->Access.LOCAL;else->Access.GENERAL}
+        val key=fixture.name+".read"
+        val primary=ReadTool<String,T>(key,{it.isNotBlank()}){ _,previous->
+            reads++
+            if(action=="FAIL")error("synthetic failure")
+            if(action=="LATE_ASK")now+=5_000
+            if(action=="INTERRUPT")agent.clear()
+            val follow=action=="MORE"
+            if(follow && previous==null)return@ReadTool null
+            item=when{
+                follow->fixture.source.first{it!==previous}
+                action=="REPLACE"->fixture.source.last()
+                else->fixture.source.first()
+            }
+            Proposal(item,evidence(),follow)
+        }
+        fun forbidden(name:String)=ReadTool<String,T>(name,{true}){_,_->reads++;error("unexpected call")}
+        val other=forbidden("other.read")
+        val skill=AgentSkill<String,T>(fixture.name+".recall"){q->
+            when(action){
+                "MISSING"->forbidden("unregistered.read").request(q)
+                "SPOOF"->forbidden(key).request(q)
+                "CROSS"->other.request(q)
+                "INVALID"->primary.request("")
+                "NO_INTENT"->null
+                else->primary.request(q)
+            }
+        }
+        val conflict=AgentSkill<String,T>("alternate"){q->
+            if(action=="AMBIGUOUS")other.request(q) else null
+        }
+        val policy=if(action=="DISABLED")emptyMap() else
+            mapOf(skill.id to setOf(primary.id),conflict.id to setOf(other.id))
+        val registry=ToolRegistry(listOf(primary,other),listOf(skill,conflict),policy)
+        val before=reads
+        val execution=registry.dispatch(agent,current){utterance,_->
+            if(action=="LATE_ROUTE")now+=5_000
+            if(action=="REROUTE")agent.clear()
+            utterance.words
+        }
+        val trace=execution.trace
+        dispatches++
+        registeredCalls+=trace.calls
+        check(trace.calls==reads-before && trace.calls in 0..1)
+        if(trace.calls==1)check(trace.tool==primary.id && trace.skill==skill.id)
+        if(trace.outcome in setOf(Outcome.AMBIGUOUS,Outcome.DENIED,Outcome.INVALID))denied++
+        return when(trace.outcome){
+            Outcome.READY->if(execution.value===fixture.source[1])"other" else "match"
+            Outcome.REJECTED->"hidden"
+            Outcome.EMPTY->"empty"
+            Outcome.IGNORED->"ignored"
+            Outcome.NO_MATCH->"skip"
+            Outcome.AMBIGUOUS->"ambiguous"
+            Outcome.INVALID->"invalid"
+            Outcome.DENIED->"denied"
+            Outcome.FAILED->"failed"
+            Outcome.TIMEOUT->if(action=="LATE_ASK")"empty" else "timeout"
+            Outcome.STALE->if(action=="INTERRUPT")"empty" else "stale"
+        }
+    }
+
     private suspend fun act(action:String):String {
         when(action){
-            "ASK","MORE","PRIVATE","LOCAL","LATE_ASK","INTERRUPT"->{
-                val user=Utterance(++count,if(action=="MORE")"還有嗎" else fixture.question)
-                val current=agent.begin(user) ?: return "blocked"
-                turn=current
-                access=when(action){"PRIVATE"->Access.MANUAL;"LOCAL"->Access.LOCAL;else->Access.GENERAL}
-                val result=agent.retrieve(current){ previous->
-                    reads++
-                    if(action=="LATE_ASK")now+=5_000
-                    if(action=="INTERRUPT")agent.clear()
-                    val follow=action=="MORE"
-                    if(follow && previous==null)return@retrieve null
-                    item=if(follow)fixture.source.first{it!==previous} else fixture.source.first()
-                    Proposal(item,evidence(),follow)
-                }
-                return when {
-                    result==null && access!=Access.GENERAL -> "hidden"
-                    result==null -> "empty"
-                    result===fixture.source[1] -> "other"
-                    else -> "match"
-                }
-            }
+            "ASK","MORE","PRIVATE","LOCAL","LATE_ASK","INTERRUPT","REDISPATCH","REPLACE",
+            "MISSING","SPOOF","CROSS","INVALID","NO_INTENT","AMBIGUOUS","DISABLED","FAIL",
+            "LATE_ROUTE","REROUTE"->return lookup(action)
             "OLDER"->return if(agent.begin(Utterance(count-1,"late"))==null)"ignored" else "extra"
             "REPEAT"->return if(agent.begin(checkNotNull(turn).input)==null)"ignored" else "extra"
             "ASSISTANT"->return if(agent.begin(Utterance(22,fixture.question,Speaker.ASSISTANT))==null)"ignored" else "extra"
@@ -102,10 +157,11 @@ private class Playback<T:Any>(private val fixture:Fixture<T>) {
             check(agent.stats.issued==issues)
         }
         check(budget=="$reads/$checks"){"${fixture.name}/$id lookup or verification count changed"}
+        check(registeredCalls==reads)
         val stats=agent.stats
         check(!stats.waiting && stats.received+stats.unconfirmed==issues)
         agent.close()
-        """{"domain":"${fixture.name}","case":"$id","steps":${steps.size},"reads":$reads,"checks":$checks,"issued":$issues,"received":${stats.received},"unconfirmed":${stats.unconfirmed}}"""
+        """{"domain":"${fixture.name}","case":"$id","steps":${steps.size},"dispatches":$dispatches,"denied":$denied,"reads":$reads,"checks":$checks,"issued":$issues,"received":${stats.received},"unconfirmed":${stats.unconfirmed}}"""
     }
 }
 
@@ -119,7 +175,7 @@ object Replay {
             require(id.matches(Regex("[a-z_]+")) && ids.add(id))
             val steps=script.split(' ')
             listOf(Playback(journal).run(id,budget,steps),Playback(handover).run(id,budget,steps))
-        }.also {check(ids.size>=24)}
+        }.also {check(ids.size>=36)}
     }
     @JvmStatic fun main(args:Array<String>){
         val file=File(args.single(),"reports/replay/summary.json")
@@ -140,7 +196,7 @@ class ReplayTest {
     }
     @Test fun repeatableAndNoPayloadInReport(){
         val first=Replay.run()
-        check(first==Replay.run() && first.size>=48)
+        check(first==Replay.run() && first.size>=72)
         check(first.none{it.contains("烏龍茶") || it.contains("風扇") || it.contains("還有嗎")})
     }
 }

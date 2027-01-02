@@ -103,6 +103,10 @@ class MemorySession<T:Any>(
     }
 
     fun current(ticket:Turn<T>)=turn===ticket && ticket.scope==scope()
+    internal fun mark()=clock()
+    internal fun withinBudget(start:Long)=fresh(start,limits.workMs)
+    internal fun parentCurrent(ticket:Turn<T>,previous:T?)=previous==null ||
+        ticket.parent?.let { it.proposal.context===previous && parentAllowed(it) }==true
 
     /** A ticket can start one read. The previous context belongs to actual accepted evidence. */
     suspend fun retrieve(ticket:Turn<T>,read:suspend (T?)->Proposal<T>?):T? {

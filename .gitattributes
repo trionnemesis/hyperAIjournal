@@ -3,6 +3,8 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 gradlew text eol=lf
+# Android packages this script verbatim. Keep its bytes stable on Windows checkouts.
+app/src/main/assets/rtc.js text eol=lf
 # Keep the standalone memory-core distribution identical across Git checkout settings.
 gradle/wrapper/gradle-wrapper.properties text eol=lf
 memory-core/*.gradle text eol=lf
