@@ -3,6 +3,7 @@ package tw.daybook.pocket
 import android.content.Context
 import android.os.SystemClock.elapsedRealtime
 import java.time.LocalDate
+import tw.daybook.memory.*
 import org.json.JSONObject
 
 /** Synthetic inputs and counters only. This variant has no network permission. */
@@ -72,10 +73,10 @@ internal object LiveAgentProbe {
         check(!one.valid(cards,null,today) && ask("還有嗎",one)==null)
         check(!next.valid(cards,shelf,today) && ask("下一步呢",next)==null)
         check(ask("還有嗎",two.copy(at=elapsedRealtime()-90001))==null)
-        val window=LiveWindow()
+        val window=MemorySession<LiveSuggestion>({elapsedRealtime()},{today},{SessionScope("fixture",Mode.LIVE)})
         val cancelled=checkNotNull(window.begin(LiveUtterance(1,"還有嗎")))
         window.clear()
-        check(!window.accept(cancelled,one))
+        check(window.retrieve(cancelled){error("cancelled")}==null)
         step("veto",JSONObject().put("staleCard",true).put("hiddenSource",true).put("expired",true).put("cancelled",true))
     }
 }

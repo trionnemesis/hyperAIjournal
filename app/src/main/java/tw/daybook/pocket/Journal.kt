@@ -41,7 +41,7 @@ class Transcript {
         }
         val raw=parts.subList(first,parts.size).joinToString("") { it.delta }
         val words=raw.trim().trimEnd('。','！','!','？','?','，',',','、',' ').trim()
-        return LiveUtterance(parts[first].start,words)
+        return LiveUtterance(parts[first].start,words,through=parts.last().start)
     }
     fun mine() = speaker(true)
     fun theirs() = speaker(false)

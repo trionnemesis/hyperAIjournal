@@ -16,10 +16,7 @@ internal data class Confirmed(val id:UUID,val version:Int,val kind:Kind,val body
     fun shareable(day:LocalDate=LocalDate.now())=privacy!=Privacy.LOCAL && !expired(day)
     init{require(version>0 && valid(body))}
     companion object {
-        fun valid(value:String)=value.length in 1..120 && value.isNotBlank() &&
-            value.toByteArray().decodeToString()==value &&
-            value.none{it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt() ||
-                it=='\u2028' || it=='\u2029'}
+        fun valid(value:String)=tw.daybook.memory.Evidence.validText(value)
     }
 }
 

@@ -4,33 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** The main thread owns a window. Revisions of one utterance always use the same parent. */
-internal data class LiveUtterance(val start:Long,val words:String)
-internal class LiveWindow {
-    class Ticket(val input:LiveUtterance,val previous:LiveSuggestion?)
-    private var active:Ticket?=null
-    private var last:LiveSuggestion?=null
-    private var claimed=false
-    fun begin(input:LiveUtterance):Ticket? {
-        val old=active
-        if(old?.input==input)return null
-        val previous=if(old?.input?.start==input.start)old.previous else last
-        return Ticket(input,previous).also { active=it;last=null;claimed=false }
-    }
-    fun current(ticket:Ticket)=ticket===active
-    fun accept(ticket:Ticket,result:LiveSuggestion?):Boolean {
-        if(!current(ticket) || claimed)return false
-        last=result
-        return true
-    }
-    /** Consume an explicit tap before the asynchronous source check. A failed check cannot retry it. */
-    fun claim(ticket:Ticket,result:LiveSuggestion,now:Long):Boolean {
-        if(claimed || !current(ticket) || result!==last || !result.fresh(now))return false
-        claimed=true
-        return true
-    }
-    fun clear(){active=null;last=null;claimed=false}
-}
+internal typealias LiveUtterance = tw.daybook.memory.Utterance
 
 /** No cloud or journal access. A semantic match can request a local search, never a grant. */
 internal object LiveIntent {

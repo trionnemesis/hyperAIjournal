@@ -6,9 +6,9 @@ import vm from 'node:vm';
 async function fixture(){
   let open;
   const track={enabled:true,stop(){}};
-  const sent=[], native=[], timers=new Map();
+  const sent=[], native=[], frames=[], timers=new Map();
   const events={readyState:'open',send:x=>sent.push(JSON.parse(x)),close(){}};
-  const port={postMessage:x=>native.push(JSON.parse(x).kind)};
+  const port={postMessage:x=>{frames.push(JSON.parse(x));native.push(frames.at(-1).kind)}};
   class Peer {
     iceGatheringState='complete';
     localDescription={sdp:'test'};
@@ -21,10 +21,11 @@ async function fixture(){
   vm.runInNewContext(readFileSync(new URL('../app/src/main/assets/rtc.js',import.meta.url),'utf8'),sandbox);
   open({data:'daybook',ports:[port]});
   await new Promise(r=>setImmediate(r));
-  const command=(kind,text='測試摘錄')=>port.onmessage({data:JSON.stringify({kind,text})});
+  let next=0;
+  const command=(kind,text='測試摘錄',sequence=++next)=>port.onmessage({data:JSON.stringify({kind,text,sequence})});
   const emit=(type,client_event_id)=>events.onmessage({data:JSON.stringify({type,client_event_id})});
   const fire=ms=>{const fn=timers.get(ms);assert.ok(fn);timers.delete(ms);fn()};
-  return {command,emit,native,sent,track,fire};
+  return {command,emit,native,sent,track,fire,frames};
 }
 
 test('Paused review requires mute, binds receipt, suppresses duplicate and closing sends',async()=>{
@@ -82,6 +83,31 @@ test('Inline consent is mode-specific and never toggles the microphone',async()=
   assert.equal(sent.length,2);
   assert.equal(sent[1].type,'session.close');
   assert.equal(track.enabled,false);
+});
+
+test('Native delivery IDs stay local and cannot be replayed or acknowledged out of order',async()=>{
+  const {command,emit,sent,frames,fire}=await fixture();
+  emit('session.started');
+  for(const seq of [0,-1,null,false,0.5,'7',Number.MAX_SAFE_INTEGER+1]){
+    await command('shareLive','invalid',seq);
+  }
+  assert.equal(sent.length,0);
+  await command('shareLive','one',17);
+  assert.deepEqual(frames.at(-1),{kind:'pending',sequence:17});
+  assert.deepEqual(Object.keys(sent[0]).sort(),['content','delegation_id','event_id','type']);
+  fire(8000);
+  assert.deepEqual(frames.at(-1),{kind:'unconfirmed',sequence:17});
+  await command('shareLive','duplicate',17);
+  await command('shareLive','stale',16);
+  assert.equal(sent.length,1);
+  await command('pause');
+  await command('share','two',18);
+  emit('session.thinking.appended',sent[0].event_id);
+  assert.deepEqual(frames.at(-1),{kind:'pending',sequence:18});
+  emit('session.thinking.appended',sent[1].event_id);
+  assert.deepEqual(frames.at(-1),{kind:'shared',sequence:18});
+  await command('share','duplicate',18);
+  assert.equal(sent.length,2);
 });
 
 test('No retry on timeout and stale receipts cannot approve the next item',async()=>{

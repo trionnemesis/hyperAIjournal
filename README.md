@@ -2,7 +2,7 @@
 
 Android 的台灣繁體中文私人日記。可以直接書寫、離線口述、查詢日記或使用選配的 Live 語音對話。日記儲存為 Obsidian 可讀的 Markdown，長期記憶卡在手機另行加密。
 
-**1.2.0 個人測試版** · Android 12 以上、arm64-v8a。PoC 使用本機測試簽章，不是商店簽署版本。不同電腦的測試簽章通常不同，避免為換簽章直接移除含有記憶的安裝。
+**1.3.0 個人測試版** · Android 12 以上、arm64-v8a。PoC 使用本機測試簽章，不是商店簽署版本。不同電腦的測試簽章通常不同，避免為換簽章直接移除含有記憶的安裝。
 
 ## 使用方式
 
@@ -21,6 +21,19 @@ Android 的台灣繁體中文私人日記。可以直接書寫、離線口述、
 
 手機用本輪本人字幕、本機規則與 BGE 判斷是否查詢。追問從上次實際找到的來源延續，最多連續 4 次，90 秒過期。每輪最多一則提示。點「自動找記憶 · 開」可關閉本通搜尋。說「別查了」、換話題、暫停或結束也會清除自動脈絡。語音辨識與主題判斷可能漏掉或誤判，仍可手動查詢。未連結到卡片的日記也可能含私密片段，分享前請確認全文。
 
+### 本通分享紀錄
+
+1.3 將自動推薦、手動選卡及校對後的日記摘錄放在同一套授權流程。點「不分享」後仍可重新預覽。點「同意分享一次」後，手機會重新核對來源、版本與可見性。通話與草稿頁會顯示等待確認、Live 已確認收到和未確認的筆數。收件回執無法保證內容已被朗讀。若未確認，請勿重複分享。計數不寫入日記。
+
+### 將記憶流程帶到另一個專案
+
+[獨立 Kotlin/JVM 模組](memory-core/README.md) 提供對話狀態、追問、預覽、一次授權、來源重驗及回執。資料來源和傳輸由宿主接入。只測核心可以跳過 Android SDK、模型和雲端設定。以下第一條命令執行虛構日記及設備交接的 48 組回放，第二條在完整建置環境產生可攜 ZIP。
+
+```powershell
+.\gradlew.bat -p memory-core check jar sourcesJar
+.\gradlew.bat :memory-core:portableZip
+```
+
 ## 從原始碼建置
 
 準備 Node.js 22.19 以上、JDK 25、Android SDK Platform 36、Build Tools 36.0.0 和 platform-tools。設定 JAVA_HOME、ANDROID_HOME。建議使用純英數專案路徑。Gradle Wrapper 已固定版本及校驗碼。
@@ -28,7 +41,7 @@ Android 的台灣繁體中文私人日記。可以直接書寫、離線口述、
 ```powershell
 node scripts/prepare-assets.mjs
 node --test gateway/test.mjs gateway/decision-pilot.test.mjs gateway/hybrid.test.mjs gateway/private.test.mjs
-.\gradlew.bat :app:testPocUnitTest :app:lintPoc :app:assemblePoc
+.\gradlew.bat :memory-core:check :app:testPocUnitTest :app:lintPoc :app:assemblePoc
 adb install -r app/build/outputs/apk/poc/app-poc.apk
 ```
 
@@ -54,4 +67,4 @@ macOS 或 Linux 使用 ./gradlew。模型下載是獨立、明確執行的建置
 
 權重不隨原始碼發布。[下載腳本](scripts/prepare-assets.mjs) 固定模型版本並核對 SHA-256。來源包括 [BGE](https://huggingface.co/BAAI/bge-small-zh-v1.5)、[Xenova ONNX](https://huggingface.co/Xenova/bge-small-zh-v1.5)、[Zipformer](https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-ctc-small-zh-int8-2025-07-16) 和 [MeloTTS](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en)。相關第三方聲明保留於 app/src/main/assets。使用或散布前請核對各模型及相依套件條款。
 
-[1.2 設計決策與驗收](docs/SDD-120.md) · [1.1 設計決策與驗收](docs/SDD-110.md) · [1.0 設計決策與驗收](docs/SDD-100.md)
+[1.3 設計決策與驗收](docs/SDD-130.md) · [1.2 設計決策與驗收](docs/SDD-120.md) · [1.1 設計決策與驗收](docs/SDD-110.md) · [1.0 設計決策與驗收](docs/SDD-100.md)

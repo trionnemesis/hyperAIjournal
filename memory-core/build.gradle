@@ -1,0 +1,77 @@
+// The standalone case has no Android plugin or SDK requirement.
+buildscript {
+    if (project == rootProject) {
+        repositories { mavenCentral() }
+        dependencies { classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.0' }
+    }
+}
+apply plugin: 'java-library'
+apply plugin: 'org.jetbrains.kotlin.jvm'
+
+group = 'tw.daybook'
+version = '1.3.0'
+
+// Optional ASCII-only output path for Gradle test workers on Windows.
+if (System.getenv('MEMORY_CORE_BUILD_DIR')) {
+    layout.buildDirectory = file(System.getenv('MEMORY_CORE_BUILD_DIR'))
+}
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+    withSourcesJar()
+}
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+dependencies { testImplementation 'junit:junit:4.13.2' }
+
+tasks.register('replay', JavaExec) {
+    group = 'verification'
+    description = 'Run synthetic journal and handover scenarios against the production core.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'tw.daybook.memory.Replay'
+    args layout.buildDirectory.get().asFile.absolutePath
+}
+check.dependsOn replay
+
+tasks.register('runExample', JavaExec) {
+    group = 'verification'
+    description = 'Preview a synthetic work order and simulate a single human decision.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'example.ExampleKt'
+    standardInput = System.in
+}
+
+// Allowlist the complete transferable project. Never zip an Android project tree or local settings.
+tasks.register('portableZip', Zip) {
+    group = 'build'
+    description = 'Package this JVM module, its tests, the synthetic report and pinned wrapper.'
+    dependsOn check, jar, sourcesJar
+    archiveBaseName = 'memory-core'
+    archiveVersion = project.version.toString()
+    destinationDirectory = layout.buildDirectory.dir('distributions')
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    def wrapperFiles = ['gradlew', 'gradlew.bat', 'gradle/wrapper/gradle-wrapper.jar',
+                        'gradle/wrapper/gradle-wrapper.properties']
+    def sources = ['README.md', 'settings.gradle', 'build.gradle',
+                   'src/main/kotlin/tw/daybook/memory/MemorySession.kt',
+                   'src/test/kotlin/tw/daybook/memory/MemorySessionTest.kt',
+                   'src/test/kotlin/tw/daybook/memory/Replay.kt',
+                   'src/test/kotlin/example/Example.kt',
+                   'src/test/resources/replay.txt']
+    doFirst {
+        if (!wrapperFiles.every { rootProject.file(it).isFile() } || !sources.every { project.file(it).isFile() }) {
+            throw new GradleException('Portable archive requires the complete module and root Gradle wrapper.')
+        }
+    }
+    into("memory-core-${project.version}") {
+        from(projectDir) { include sources }
+        from(rootProject.projectDir) { include wrapperFiles.drop(1) }
+        from(rootProject.file('gradlew')) { filePermissions { unix('rwxr-xr-x') } }
+        into('prebuilt') {
+            from jar, sourcesJar
+            from layout.buildDirectory.file('reports/replay/summary.json')
+        }
+    }
+}

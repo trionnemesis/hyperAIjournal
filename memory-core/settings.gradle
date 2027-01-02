@@ -1,0 +1,3 @@
+// Standalone build. The Android root includes this module directly.
+rootProject.name = 'memory-core'
+dependencyResolutionManagement { repositories { mavenCentral() } }

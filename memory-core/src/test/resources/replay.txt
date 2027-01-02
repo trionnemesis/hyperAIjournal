@@ -1,0 +1,25 @@
+# case | expected lookup calls / source checks | ordered event=expected outcome
+happy | 2/2 | ASK=match PREVIEW=open CONFIRM=issued ACK=received MORE=other PREVIEW=open CONFIRM=issued ACK=received
+cancel | 1/1 | ASK=match PREVIEW=open CANCEL=cancelled CONFIRM=blocked PREVIEW=open CONFIRM=issued ACK=received
+duplicate | 1/1 | ASK=match REPEAT=ignored ASSISTANT=ignored PREVIEW=open CONFIRM=issued CONFIRM=blocked ACK=received CONFIRM=blocked
+no_parent | 1/0 | MORE=empty ASSISTANT=ignored
+change | 1/1 | ASK=match PREVIEW=open EDIT=changed CONFIRM=blocked
+late_read | 1/0 | LATE_ASK=empty PREVIEW=blocked
+late_verify | 1/1 | ASK=match PREVIEW=open LATE_CONFIRM=blocked
+new_topic | 1/0 | ASK=match PREVIEW=open QUESTION=changed CONFIRM=blocked
+workspace | 2/0 | ASK=match PREVIEW=open SWITCH=changed CONFIRM=blocked MORE=empty
+expire | 2/0 | ASK=match PREVIEW=open WAIT=expired CONFIRM=blocked MORE=empty
+private | 1/1 | PRIVATE=hidden PAUSE=paused AUTO=blocked CHOOSE=open CONFIRM=issued ACK=received
+sensitive | 1/0 | LOCAL=hidden PAUSE=paused CHOOSE=blocked
+lost | 2/2 | ASK=match PREVIEW=open CONFIRM=issued TIMEOUT=unconfirmed MORE=other PREVIEW=open CONFIRM=issued STALE=ignored ACK=received
+stop | 1/0 | ASK=match PREVIEW=open CLOSE=closed CONFIRM=blocked ASK=blocked
+unacknowledged | 1/1 | ASK=match PREVIEW=open CONFIRM=issued CLOSE=closed ACK=ignored
+clear_during_read | 1/0 | INTERRUPT=empty PREVIEW=blocked
+old_event | 1/1 | ASK=match PREVIEW=open OLDER=ignored CONFIRM=issued ACK=received
+private_during_review | 1/1 | ASK=match PREVIEW=open RESTRICT=changed CONFIRM=blocked
+revoked | 1/1 | ASK=match PREVIEW=open REMOVE=changed CONFIRM=blocked CONFIRM=blocked
+clear_during_check | 1/1 | ASK=match PREVIEW=open INTERRUPT_CONFIRM=blocked CONFIRM=blocked
+manual_live | 1/0 | PRIVATE=hidden CHOOSE=blocked
+pause_revoke | 1/0 | ASK=match PREVIEW=open PAUSE=paused CONFIRM=blocked
+in_flight | 2/2 | ASK=match PREVIEW=open CONFIRM=issued MORE=other PREVIEW=blocked ACK=received PREVIEW=open CONFIRM=issued ACK=received
+max_follow | 6/0 | ASK=match MORE=other MORE=match MORE=other MORE=match MORE=empty PREVIEW=blocked

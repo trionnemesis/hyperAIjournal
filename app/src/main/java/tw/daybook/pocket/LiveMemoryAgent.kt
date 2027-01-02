@@ -15,12 +15,12 @@ internal data class LiveSuggestion(
     val topic:String,val at:Long,val depth:Int,
     val card:Confirmed?=null,val diary:RecallTurn?=null,val seen:Set<UUID> = emptySet()
 ) {
-    companion object { const val TTL=90_000L }
+    companion object { val limits=tw.daybook.memory.Limits() }
     init { require((card!=null) != (diary!=null)) }
     val text:String get()=card?.body ?: diary!!.answers.single().hit.let { hit->
         (hit.note.day.toString()+"  "+hit.passage.replace(Regex("""\s+""")," ")).take(120).trimEnd { it.isHighSurrogate() }
     }
-    fun fresh(now:Long)=now-at in 0 until TTL
+    fun fresh(now:Long)=now-at in 0 until limits.ttlMs
     fun valid(cards:Cards,shelf:MemoryShelf?,day:LocalDate):Boolean {
         if(card!=null)return card.privacy==Privacy.NORMAL && card.shareable(day) && card in cards.rows
         val turn=diary ?: return false
@@ -35,7 +35,7 @@ internal class LiveMemoryAgent(
 ) {
     suspend fun find(input:String,day:LocalDate,now:Long,last:LiveSuggestion?,
                      onLookup:suspend ()->Unit={}):LiveSuggestion? {
-        val previous=last?.takeIf { it.fresh(now) && it.depth<4 }
+        val previous=last?.takeIf { it.fresh(now) && it.depth<LiveSuggestion.limits.maxFollowUps }
         val request=LiveIntent.decide(input,previous,open) ?: return null
         val anchor=previous?.takeIf { request.follow }
         val depth=anchor?.let { it.depth+1 } ?: 0

@@ -1,5 +1,7 @@
 package tw.daybook.pocket
 
+import tw.daybook.memory.Delivery
+import tw.daybook.memory.Mode
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -92,7 +94,7 @@ internal class LiveLink(
     private val onWords: (Fragment) -> Unit,
     private val onEnd: (String,Boolean) -> Unit,
     private val localFixture: Boolean = false,
-    private val onState:(String)->Unit={}
+    private val onState:(String,Long)->Unit={_,_->}
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -104,8 +106,15 @@ internal class LiveLink(
     private var ticket=""
     private var turn=0
     private var active = false
-    fun command(kind:String,text:String=""){
-        if(active && !done && !finishing)send(JSONObject().put("kind",kind).put("text",text))
+    fun microphone(pause:Boolean){
+        if(active && !done && !finishing)send(JSONObject().put("kind",if(pause)"pause" else "resume"))
+    }
+    fun share(delivery:Delivery):Boolean {
+        if(!active || done || finishing || port==null)return false
+        val kind=if(delivery.mode==Mode.LIVE)"shareLive" else "share"
+        return runCatching {
+            send(JSONObject().put("kind",kind).put("text",delivery.text).put("sequence",delivery.id))
+        }.isSuccess
     }
     suspend fun decision(text:String):String {
         check(active && !done && !finishing)
@@ -187,7 +196,8 @@ internal class LiveLink(
                     } catch (_: Exception) { finish("gateway", false) }
                 }
             }
-            "paused","resumed","shared","pending","unconfirmed" -> if(active && !finishing)onState(json.getString("kind"))
+            "paused","resumed" -> if(active && !finishing)onState(json.getString("kind"),0)
+            "shared","pending","unconfirmed" -> if(active && !finishing)onState(json.getString("kind"),json.getLong("sequence"))
             "started" -> {
                 if (active || finishing) return
                 active = true

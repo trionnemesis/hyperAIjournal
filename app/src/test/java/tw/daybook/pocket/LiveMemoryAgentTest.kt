@@ -1,6 +1,7 @@
 package tw.daybook.pocket
 
 import java.time.LocalDate
+import tw.daybook.memory.*
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -153,25 +154,77 @@ class LiveMemoryAgentTest {
         t.add(Fragment("1",true,0,350,question))
         t.add(Fragment("2",true,400,700,"還有"))
         t.add(Fragment("3",true,720,950,"別的嗎？"))
-        assertEquals(LiveUtterance(400,"還有別的嗎"),t.latestUser())
+        assertEquals(LiveUtterance(400,"還有別的嗎",through=720),t.latestUser())
         assertEquals(question+"還有別的嗎？",t.mine())
     }
+    private var now=1000L
+    private var mode=Mode.LIVE
+    private val session=MemorySession<LiveSuggestion>({now},{today},{SessionScope("fixture",mode)})
+    private suspend fun open(input:String,at:Long=0L):Pair<LiveSource,Preview> {
+        val ticket=session.begin(LiveUtterance(at,input))!!
+        val result=session.retrieve(ticket){ask(input,it,now)?.proposal()}!!
+        return result.source() to session.preview(ticket)!!
+    }
     @Test fun oneConsentMayBeClaimedOnlyOnceAndDoesNotEraseFollow()=runBlocking {
-        val window=LiveWindow()
-        val ticket=window.begin(LiveUtterance(0,question))!!
-        val result=ask(question)!!
-        assertFalse(window.claim(ticket,result,1000))
-        assertTrue(window.accept(ticket,result))
-        assertFalse(window.claim(ticket,result.copy(),1000))
-        assertTrue(window.claim(ticket,result,1000))
-        assertFalse(window.claim(ticket,result,1001))
-        assertFalse(window.accept(ticket,result))
-        assertEquals(result,window.begin(LiveUtterance(2000,"還有嗎"))!!.previous)
-        val newer=window.begin(LiveUtterance(3000,question))!!
-        assertTrue(window.accept(newer,result))
-        assertFalse(window.claim(newer,result,1000+LiveSuggestion.TTL))
-        window.clear()
-        assertFalse(window.claim(newer,result,1001))
+        val (source,item)=open(question)
+        val out=session.authorize(item){source.reread(cards,shelf,today)}!!
+        assertEquals("我也喜歡橘色風箏",out.text)
+        assertNull(session.authorize(item){error("duplicate")})
+        assertTrue(session.receipt(out.id,true))
+        val (next,preview)=open("還有嗎",2000)
+        assertEquals("我喜歡紫色風箏",preview.text)
+        now+=session.limits.ttlMs
+        assertNull(session.authorize(preview){next.reread(cards,shelf,today)})
+        assertEquals(1,session.stats.received)
+    }
+    @Test fun sameWordsOnANewVersionCannotConsumeOldApproval()=runBlocking {
+        val (source,item)=open(question)
+        val row=cards.rows.first { it.body==item.text }
+        cards=cards.save(row,row.kind,row.body)
+        assertNull(session.authorize(item){source.reread(cards,null,today)})
+        val (fresh,newPreview)=open(question,1)
+        cards=cards.forget(cards.rows.first())
+        assertNull(session.authorize(newPreview){fresh.reread(cards,null,today)})
+        assertEquals(0,session.stats.issued)
+    }
+    @Test fun privateNeedsPausedSelectionAndLocalNeverPasses()=runBlocking {
+        val manual=LiveSource.Card(cards.rows.first{it.privacy==Privacy.MANUAL})
+        val sensitive=LiveSource.Card(cards.rows.first{it.privacy==Privacy.LOCAL})
+        assertNull(session.manual(manual.evidence))
+        mode=Mode.PAUSED
+        assertNull(session.manual(manual.evidence,selected=false))
+        assertNull(session.manual(sensitive.evidence))
+        val p=session.manual(manual.evidence,selected=true)!!
+        val delivery=session.authorize(p){manual.reread(cards,null,today)}!!
+        assertEquals(Mode.PAUSED,delivery.mode)
+        assertEquals(manual.evidence.text,delivery.text)
+        assertTrue(session.stats.summary().contains("等待"))
+        assertFalse(session.stats.summary().contains(delivery.text))
+        assertTrue(session.receipt(delivery.id,false))
+        assertTrue(session.stats.summary().contains("未確認 1 筆"))
+    }
+    @Test fun reviewedDiaryMustRemainVisibleUnchangedAndInRange()=runBlocking {
+        val (source,item)=open("幫我找上週的跑步日記")
+        val guarded=cards.save(null,Kind.FACT,"只有自己能看",source=old.id,privacy=Privacy.LOCAL)
+        assertNull(session.authorize(item){source.reread(guarded,shelf,today)})
+        val turn=ask("幫我找上週的跑步日記")!!.diary!!
+        val hit=turn.answers.single().hit
+        val custom=LiveSource.Diary(turn.query,hit,"只分享我校對的這句")
+        mode=Mode.PAUSED
+        session.clear()
+        assertNull(custom.reread(cards,null,today))
+        val edited=Entry(old.day.atTime(9,0),Origin.TEXT,"",old.id)
+        val changed=MemoryNote.parse(old.file,edited.markdown(Draft("改過",""),true))!!
+        val original=session.manual(custom.evidence)!!
+        assertNull(session.authorize(original){custom.reread(cards,shelf.copy(notes=listOf(changed)),today)})
+        assertNull(custom.reread(cards,shelf,old.day.minusDays(1)))
+        assertNull(LiveSource.Diary(turn.query.copy(through=old.day.minusDays(1)),hit,"校對").reread(cards,shelf,today))
+        val p=session.manual(custom.evidence)!!
+        val out=session.authorize(p){custom.reread(cards,shelf,today)}!!
+        assertEquals("只分享我校對的這句",out.text)
+        assertTrue(session.receipt(out.id,true))
+        assertTrue(session.stats.summary().contains("已確認收到 1 筆"))
+        assertFalse(session.stats.summary().contains("校對"))
     }
     @Test fun lookupFeedbackOnlyAppearsWhenAnEligibleReadStarts()=runBlocking {
         var signals=0
@@ -183,20 +236,31 @@ class LiveMemoryAgentTest {
         assertNull(agent.find(question,today,0,null){signals++})
         assertEquals(1,signals)
     }
+    @Test fun lateVetoPrefixRevokesPreviewWithoutStartingAFollow()=runBlocking {
+        val t=Transcript()
+        t.add(Fragment("ask",true,100,800,question))
+        val one=session.begin(t.latestUser()!!)!!
+        session.retrieve(one){ask(one.input.words)?.proposal()}
+        val preview=session.preview(one)!!
+        t.add(Fragment("prefix",true,0,99,"不要查，"))
+        val revised=session.begin(t.latestUser()!!)!!
+        assertNull(revised.previous)
+        assertNull(session.authorize(preview){error("stale")})
+        assertNull(session.retrieve(revised){ask(revised.input.words)?.proposal()})
+        assertEquals(1,reads)
+    }
     @Test fun revisedSubtitleAndPausedWindowCannotCommitOldResult()=runBlocking {
-        val window=LiveWindow()
-        val one=window.begin(LiveUtterance(0,question))!!
-        val first=ask(question)!!
-        assertTrue(window.accept(one,first))
-        assertNull(window.begin(LiveUtterance(0,question)))
-        val follow=window.begin(LiveUtterance(2000,"還有"))!!
+        val one=session.begin(LiveUtterance(0,question))!!
+        val first=session.retrieve(one){ask(question)?.proposal()}!!
+        assertNull(session.begin(LiveUtterance(0,question)))
+        val follow=session.begin(LiveUtterance(2000,"還有"))!!
         assertEquals(first,follow.previous)
-        assertFalse(window.accept(one,first))
-        val refined=window.begin(LiveUtterance(2000,"還有嗎"))!!
+        assertNull(session.preview(one))
+        val refined=session.begin(LiveUtterance(2000,"還有嗎"))!!
         assertEquals(first,refined.previous)
-        assertFalse(window.accept(follow,first))
-        window.clear()
-        assertFalse(window.accept(refined,first))
-        assertNull(window.begin(LiveUtterance(6000,"還有嗎"))!!.previous)
+        assertNull(session.retrieve(follow){error("old")})
+        session.clear()
+        assertNull(session.retrieve(refined){error("cleared")})
+        assertNull(session.begin(LiveUtterance(6000,"還有嗎"))!!.previous)
     }
 }
